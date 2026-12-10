@@ -35,6 +35,7 @@ STAGES = {
     "drill": "恢复演练",
 }
 EXPLANATIONS = {
+    "Google Drive storage quota exceeded; uploads deferred": "Google Drive 容量已满。恢复会员或释放空间后，系统会自动检查容量并按顺序补传。",
     "GitHub destination write cooldown is active; Drive collection continues": "GitHub 目标写入处于限流冷却期，Drive 归档继续；到期后自动重试。",
     "Publishing requires a completed remote archive": "等待完整云端归档完成，暂不覆盖目标副本。",
     "Code archived; enabled wiki inaccessible or uninitialized": "代码已归档，Wiki 尚无法读取，需要确认是否未初始化。",

@@ -17,6 +17,17 @@ from test_safety import config, Source, Destination, FakeArchive, repository
 
 
 class ReviewFaults(unittest.TestCase):
+    def test_google_storage_quota_error_is_distinct_from_api_rate_limit(self):
+        from types import SimpleNamespace
+        from ghbackup.archive import Archive, DriveFull, DriveUnavailable
+
+        archive = Archive(self.c)
+        for reason, error in (("storageQuotaExceeded", DriveFull), ("userRateLimitExceeded", DriveUnavailable)):
+            result = SimpleNamespace(returncode=1, stdout="", stderr=f"googleapi: Error 403: request denied, {reason}")
+            with self.subTest(reason=reason), patch("ghbackup.archive.subprocess.run", return_value=result):
+                with self.assertRaises(error):
+                    archive.command("copy", "local", "remote")
+
     def test_failed_queue_pauses_only_that_repository_collection(self):
         self.ctrl.source.repos.append(repository(11, name="second"))
         self.ctrl.collect_git = Mock()

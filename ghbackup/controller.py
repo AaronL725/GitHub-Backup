@@ -12,7 +12,7 @@ import subprocess
 import sys
 import uuid
 
-from .archive import Archive, DriveUnavailable
+from .archive import Archive, DriveFull, DriveUnavailable
 from .common import BackupError, atomic_json, read_json, run, utcnow
 from .exporter import validate_metadata, verify_checksums, recover_rename
 from .git import Git, github_clone_url
@@ -76,6 +76,7 @@ class Controller:
         )
         self._audit_cache = {}
         self._drive_available = True
+        self._drive_full = False
         self._restore_errors = []
 
     def save(self):
@@ -290,15 +291,19 @@ class Controller:
         (folder / pending["category"]).mkdir(parents=True, exist_ok=True, mode=0o700)
         if not (folder / "source.json").exists():
             atomic_json(folder / "source.json", entry["source"])
-        if entry.get("drive_pending") or not self._drive_available:
+        if entry.get("drive_pending") or not self._drive_available or self._drive_full:
             self.queue_capture(rid, entry)
+            if self._drive_full:
+                raise DriveFull()
             raise BackupError("Drive backlog retained; new capture queued in order")
         try:
             snapshot = self.archive.backup(
                 rid, pending["category"], complete=pending["ready"]
             )
         except Exception as exc:
-            if isinstance(exc, DriveUnavailable):
+            if isinstance(exc, DriveFull):
+                self._drive_full = True
+            elif isinstance(exc, DriveUnavailable):
                 self._drive_available = False
             else:
                 try:
@@ -306,6 +311,8 @@ class Controller:
                 except Exception:
                     self._drive_available = False
             self.queue_capture(rid, entry)
+            if isinstance(exc, DriveFull):
+                raise
             message = str(exc) if isinstance(exc, BackupError) else type(exc).__name__
             raise BackupError(message) from None
 
@@ -454,6 +461,9 @@ class Controller:
                 snapshot = Archive(config).backup(
                     rid, capture["category"], complete=capture["complete"]
                 )
+            except DriveFull:
+                self._drive_full = True
+                break
             except Exception as exc:
                 blocked.add(rid)
                 errors.append(
@@ -893,10 +903,14 @@ class Controller:
         errors = []
         self._restore_errors = []
         self._audit_cache = {}
+        self._drive_full = False
         try:
             self.archive.available()
             self._drive_available = True
+            self.archive.check_capacity()
             errors.extend(self.drain_queue() or [])
+        except DriveFull:
+            self._drive_full = True
         except Exception as exc:
             self._drive_available = False
             errors.append(
@@ -924,6 +938,8 @@ class Controller:
         for rid, entry in self.state["repositories"].items():
             try:
                 self.flush(rid, entry)
+            except DriveFull:
+                pass
             except BackupError as exc:
                 errors.append({"repo_id": rid, "stage": "archive", "error": str(exc)})
         target_blocked = set()
@@ -978,6 +994,8 @@ class Controller:
                 continue
             try:
                 self.flush(rid, entry)
+            except DriveFull:
+                pass
             except BackupError as exc:
                 errors.append({"repo_id": rid, "stage": "archive", "error": str(exc)})
                 continue
@@ -1041,6 +1059,8 @@ class Controller:
                                 self.save()
                     else:
                         self.collect_metadata(rid, entry, full=full)
+                except DriveFull:
+                    pass
                 except Exception as exc:
                     message = (
                         str(exc) if isinstance(exc, BackupError) else type(exc).__name__
@@ -1068,6 +1088,8 @@ class Controller:
                         {"repo_id": rid, "stage": "cleanup", "error": str(exc)}
                     )
         errors.extend(self._restore_errors)
+        if self._drive_full:
+            errors.append({"stage": "archive", "error": str(DriveFull())})
         self.record_run(kind, errors)
         if errors:
             raise BackupError(

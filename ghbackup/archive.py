@@ -24,6 +24,11 @@ class DriveUnavailable(BackupError):
     pass
 
 
+class DriveFull(BackupError):
+    def __init__(self):
+        super().__init__("Google Drive storage quota exceeded; uploads deferred")
+
+
 def hashes(path):
     sha, md5 = hashlib.sha256(), hashlib.md5()
     with path.open("rb") as stream:
@@ -123,7 +128,6 @@ class Archive:
             return None
         if result.returncode:
             service_errors = (
-                "storagequotaexceeded",
                 "dailylimitexceeded",
                 "ratelimitexceeded",
                 "invalid_grant",
@@ -131,6 +135,11 @@ class Archive:
             )
             detail = result.stderr.lower()
             provider_error = detail.partition("googleapi: error")[2]
+            if (
+                "storagequotaexceeded" in provider_error
+                or "the user's drive storage quota has been exceeded" in provider_error
+            ):
+                raise DriveFull()
             if (
                 any(message in provider_error for message in service_errors)
                 or '"invalid_grant"' in detail
@@ -169,6 +178,12 @@ class Archive:
         marker = self.json("_系统/format.json")
         if not marker or marker.get("format") != FORMAT:
             raise BackupError("Plain Drive archive is not initialized")
+
+    def check_capacity(self):
+        if self.config.drive_client_id:
+            usage = json.loads(self.command("about", self.remote, "--json"))
+            if usage.get("free", 1) <= 0:
+                raise DriveFull()
 
     def init(self):
         listing = self.command("lsjson", self.remote, "--max-depth", "1", missing=True)
@@ -497,7 +512,9 @@ class Archive:
                             == info["md5"]
                         ]
                         if not found:
-                            raise BackupError("Historical file not found")
+                            raise BackupError(
+                                f"Historical {key.split('/')[0]} file not found for repository {repo_id}"
+                            )
                         file.parent.mkdir(parents=True, exist_ok=True)
                         self.command(
                             "copyto",
@@ -553,7 +570,9 @@ class Archive:
 
             for kind in ("git", "metadata"):
                 target = Path(t) / kind
-                self.restore(rid, target, points[rid][kind], category=kind, include_code=False)
+                self.restore(
+                    rid, target, points[rid][kind], category=kind, include_code=False
+                )
                 verify_restored(target, rid)
                 shutil.rmtree(target)
         atomic_json(cursor, {"index": index, "repo_id": rid})

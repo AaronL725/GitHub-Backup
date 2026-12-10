@@ -5,7 +5,6 @@ from pathlib import Path
 import shutil
 import tempfile
 import unittest
-from subprocess import TimeoutExpired
 
 from ghbackup.archive import Archive
 from ghbackup.common import atomic_json
@@ -199,8 +198,9 @@ class ArchiveTests(unittest.TestCase):
         self.assertFalse(entry["publish_pending"])
         self.assertEqual(self.git.refs(target), self.git.refs(self.work))
 
-    def test_drive_outage_keeps_github_live_and_preserves_each_queued_version(self):
+    def test_drive_quota_recovery_preserves_old_and_queued_versions(self):
         from ghbackup.controller import Controller
+        from ghbackup.archive import DriveFull
         from ghbackup.common import BackupError
         from test_safety import Source, Destination
         from unittest.mock import patch
@@ -223,20 +223,22 @@ class ArchiveTests(unittest.TestCase):
         )
         controller.source_git = LocalGit()
         controller.destination_git = LocalGit()
+        controller.sync("git")
+        self.c.evict_completed_cache = True
+        controller.evict_cache("10", controller.state["repositories"]["10"])
         with (
-            patch.object(
-                self.archive, "backup", side_effect=TimeoutExpired("rclone", 1)
-            ),
-            patch.object(
-                controller, "drain_queue", side_effect=BackupError("Drive offline")
-            ),
+            patch.object(self.archive, "check_capacity", side_effect=DriveFull()),
+            patch.object(self.archive, "backup", wraps=self.archive.backup) as upload,
         ):
             with self.assertRaises(BackupError):
+                (self.work / "README.md").write_text("queued while quota is full\n")
+                self.commit()
                 controller.sync("git")
             (self.work / "README.md").write_text("second captured version\n")
             self.commit()
             with self.assertRaises(BackupError):
                 controller.sync("git")
+            upload.assert_not_called()
         self.assertEqual(
             controller.destination_git.refs(target)["refs/heads/main"],
             self.git.refs(self.work)["refs/heads/main"],
@@ -245,13 +247,20 @@ class ArchiveTests(unittest.TestCase):
         controller.sync("git")
         self.assertEqual(list((self.c.root / "drive-queue").iterdir()), [])
         points = self.archive.snapshots("10")
-        self.assertEqual(len(points), 2)
+        self.assertEqual(len(points), 3)
         self.archive.restore(
             "10", self.base / "old-queued", points[0]["id"], category="git"
         )
         self.assertEqual(
             (self.base / "old-queued/repos/10/git/code/README.md").read_text(),
             "first version\n",
+        )
+        self.archive.restore(
+            "10", self.base / "first-queued", points[1]["id"], category="git"
+        )
+        self.assertEqual(
+            (self.base / "first-queued/repos/10/git/code/README.md").read_text(),
+            "queued while quota is full\n",
         )
 
     def test_legacy_flat_indexes_migrate_once_without_deleting_history(self):

@@ -106,6 +106,9 @@ class Destination:
 
 
 class FakeArchive:
+    def check_capacity(self):
+        pass
+
     def __init__(self):
         self.fail = False
         self.captures = []
