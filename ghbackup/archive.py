@@ -553,7 +553,7 @@ class Archive:
 
             for kind in ("git", "metadata"):
                 target = Path(t) / kind
-                self.restore(rid, target, points[rid][kind], category=kind)
+                self.restore(rid, target, points[rid][kind], category=kind, include_code=False)
                 verify_restored(target, rid)
                 shutil.rmtree(target)
         atomic_json(cursor, {"index": index, "repo_id": rid})
