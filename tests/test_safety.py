@@ -175,6 +175,21 @@ class ControllerSafetyTests(unittest.TestCase):
         )
         self.assertFalse(any(method == "DELETE" for method, _, _ in self.dst.calls))
 
+    def test_missing_source_preserves_complete_backups_and_reports_incomplete_ones(
+        self,
+    ):
+        entry = self.ctrl.state["repositories"]["10"]
+        self.ctrl.ensure_target("10", entry)
+        entry.update(git_snapshot="git", metadata_snapshot="metadata")
+        self.src.repos = []
+        self.ctrl.sync("git")
+        self.assertTrue(status(self.c, max_age=3600)["healthy"])
+        self.assertIn("source_missing_since", entry)
+        entry.pop("metadata_snapshot")
+        with self.assertRaises(BackupError):
+            self.ctrl.sync("metadata")
+        self.assertFalse(status(self.c)["healthy"])
+
     def test_unrelated_collision_is_never_adopted(self):
         self.dst.repos["project--10"] = repository(500, "project--10", "bob", 2)
         with self.assertRaisesRegex(BackupError, "collision"):

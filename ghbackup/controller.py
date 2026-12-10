@@ -174,9 +174,11 @@ class Controller:
                 source_status="accessible",
             )
             entry["source"] = repo
+            entry.pop("source_missing_since", None)
         for rid, entry in self.state["repositories"].items():
             if rid not in seen:
                 entry["source_status"] = "not_listed_preserved"
+                entry.setdefault("source_missing_since", utcnow())
         self.state["last_discovery"] = utcnow()
         self.save()
         return repos
@@ -839,7 +841,11 @@ class Controller:
         with tempfile.TemporaryDirectory(prefix=".hydrate-", dir=self.root) as t:
             target = Path(t) / "restore"
             self.archive.restore(
-                rid, target, entry[category + "_snapshot"], category=category
+                rid,
+                target,
+                entry[category + "_snapshot"],
+                category=category,
+                include_code=False,
             )
             verify_restored(target, rid)
             source = target / "repos" / rid / category
@@ -976,13 +982,17 @@ class Controller:
                 errors.append({"repo_id": rid, "stage": "archive", "error": str(exc)})
                 continue
             if entry["source_status"] != "accessible":
-                if entry["source_status"] == "excluded_preserved":
+                if entry["source_status"] == "excluded_preserved" or (
+                    entry["source_status"] == "not_listed_preserved"
+                    and entry.get("git_snapshot")
+                    and entry.get("metadata_snapshot")
+                ):
                     continue
                 errors.append(
                     {
                         "repo_id": rid,
                         "stage": "discovery",
-                        "error": "Source not listed; backups retained",
+                        "error": "Source not listed and complete Git and metadata backups are missing",
                     }
                 )
                 continue

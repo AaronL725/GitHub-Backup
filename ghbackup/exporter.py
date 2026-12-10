@@ -181,9 +181,23 @@ def export(repo_file: Path, output: Path, token: str, *, full=False):
 
         def emit(self, record):
             if record.levelno >= logging.WARNING:
+                message = record.getMessage()
+                # The pinned exporter raises when these request/read retries run out.
+                if record.levelno == logging.WARNING and (
+                    re.match(
+                        r"(?:HTTP \d+ \(.*\), |Connection error: .*?, |GraphQL rate limit hit, )retrying in ",
+                        message,
+                    )
+                    or re.match(r"Retrying (?:GraphQL )?read in ", message)
+                    or re.fullmatch(
+                        r"(?:ConnectionError|IncompleteRead|JSONDecodeError|TimeoutError) reading (?:GraphQL )?response",
+                        message,
+                    )
+                ):
+                    return
                 self.failed = True
                 if len(self.messages) < 20:
-                    self.messages.append(self.sanitize(record.getMessage()))
+                    self.messages.append(self.sanitize(message))
 
     handler = Errors()
     upstream.logger.addHandler(handler)

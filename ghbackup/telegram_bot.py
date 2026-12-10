@@ -276,6 +276,23 @@ class Control:
                     )
                     self.storage_alert_at = time.time()
                 self.store.sample(view)
+                preserved = [
+                    row["repo_id"]
+                    for row in view["rows"]
+                    if row.get("source_status") == "not_listed_preserved"
+                ]
+                previous_preserved = self.store.get("preserved_sources")
+                if previous_preserved is not None:
+                    newly_missing = sorted(set(preserved) - set(previous_preserved))
+                    if newly_missing:
+                        ids = ", ".join(newly_missing[:10])
+                        await self.send(
+                            app.bot,
+                            f"📦 源清单不再列出 <b>{len(newly_missing)}</b> 个仓库\n<code>{ids}</code>\n现有备份继续保留。使用 /repos 查看。",
+                            quiet=True,
+                        )
+                if preserved != previous_preserved:
+                    self.store.put("preserved_sources", preserved)
                 for event in self.store.pending():
                     if event["kind"] == "deployment":
                         result = event["payload"]
@@ -303,26 +320,42 @@ class Control:
                         continue
                     errors = event["payload"].get("errors", [])
                     if errors:
-                        fingerprint = hashlib.sha256(
-                            json.dumps(errors, sort_keys=True).encode()
-                        ).hexdigest()
-                        key = "alert:" + event["kind"]
-                        previous = self.store.get(key, {})
-                        if (
-                            previous.get("fingerprint") != fingerprint
-                            or time.time() - previous.get("sent", 0)
-                            >= self.config.telegram_reminder_seconds
-                        ):
+                        now = time.time()
+                        sent = self.store.get("incident_alerts", {})
+                        sent = {
+                            key: at
+                            for key, at in sent.items()
+                            if now - at < self.config.telegram_reminder_seconds
+                        }
+                        incidents = {}
+                        for error in errors:
+                            incident = [
+                                error.get("repo_id"),
+                                error.get("stage"),
+                                error.get("error"),
+                            ]
+                            if not error.get("stage"):
+                                incident.append(event["kind"])
+                            key = hashlib.sha256(
+                                json.dumps(incident).encode()
+                            ).hexdigest()
+                            incidents[key] = error
+                        due = {
+                            key: error
+                            for key, error in incidents.items()
+                            if key not in sent
+                        }
+                        if due:
                             await self.send(
                                 app.bot,
                                 f"🔴 <b>{LABELS.get(event['kind'], '备份任务')}需要处理</b>\n\n"
-                                f"失败阶段 <b>{len(errors)}</b> 项\n"
+                                f"待处理问题 <b>{len(due)}</b> 项\n"
                                 f"发生时间 {stamp(event['created'], self.config.telegram_timezone)}\n"
-                                "现有备份保留；使用 /errors 查看诊断。",
+                                + "\n"
+                                + errors_card({"errors": list(due.values())[:3]}),
                             )
-                            self.store.put(
-                                key, {"fingerprint": fingerprint, "sent": time.time()}
-                            )
+                            sent.update(dict.fromkeys(due, now))
+                            self.store.put("incident_alerts", sent)
                             self.store.put("has_alert", True)
                     elif event["kind"] in ("verify", "drill"):
                         await self.send(
@@ -339,7 +372,12 @@ class Control:
                     )
                     self.store.put("has_alert", False)
                 # Stopped timers or stale backups are visible even when no new event arrives.
-                if not view["busy"] and not view["healthy"] and view["last_run"]:
+                if (
+                    not view["busy"]
+                    and not view["healthy"]
+                    and not view["errors"]
+                    and view["last_run"]
+                ):
                     previous = self.store.get("stale_alert_at", 0)
                     if time.time() - previous >= self.config.telegram_reminder_seconds:
                         await self.send(

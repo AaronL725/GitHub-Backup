@@ -55,6 +55,33 @@ class UpstreamCompatibilityTests(unittest.TestCase):
         self.assertTrue(diagnostic["failed"])
         self.assertIn("Attachment was skipped", diagnostic["messages"][0])
 
+    def test_recovered_http_retry_does_not_fail_metadata_export(self):
+        from urllib.error import HTTPError
+        from urllib.request import Request
+
+        request = Request("https://api.github.com")
+        response = object()
+        with (
+            patch.object(
+                self.upstream,
+                "urlopen",
+                side_effect=[
+                    HTTPError("https://api.github.com", 502, "Bad Gateway", {}, None),
+                    response,
+                ],
+            ),
+            patch.object(self.upstream.time, "sleep"),
+            patch.object(
+                self.upstream,
+                "backup_repositories",
+                side_effect=lambda *args: self.upstream.make_request_with_retry(
+                    request, "fixture"
+                ),
+            ),
+        ):
+            export(self.root / "source.json", self.root / "export", "github_pat_fake")
+        self.assertFalse(read_json(self.root / "metadata-diagnostic.json")["failed"])
+
     def test_diagnostic_redacts_tokens_urls_and_repo_names(self):
         def warn(*args, **kwargs):
             self.upstream.logger.warning(

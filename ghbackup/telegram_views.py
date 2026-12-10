@@ -31,6 +31,8 @@ STAGES = {
     "archive": "云端归档",
     "target": "目标检查",
     "discovery": "自动发现",
+    "verify": "归档校验",
+    "drill": "恢复演练",
 }
 EXPLANATIONS = {
     "GitHub destination write cooldown is active; Drive collection continues": "GitHub 目标写入处于限流冷却期，Drive 归档继续；到期后自动重试。",
@@ -81,7 +83,7 @@ def snapshot(config):
     report = status(config, max_age=3600)
     disk = shutil.disk_usage(config.root)
     errors, seen = [], set()
-    for run in state.get("runs", {}).values():
+    for run in report["task_runs"].values():
         for item in run.get("errors", []):
             key = (item.get("repo_id"), item.get("stage"), item.get("error"))
             if key not in seen:
@@ -91,6 +93,9 @@ def snapshot(config):
     return {
         "rows": rows,
         "total": len(rows),
+        "preserved": sum(
+            r.get("source_status") == "not_listed_preserved" for r in rows
+        ),
         "git": sum(bool(r.get("git_snapshot")) for r in rows),
         "metadata": sum(bool(r.get("metadata_snapshot")) for r in rows),
         "published": sum(
@@ -134,6 +139,8 @@ def status_card(view, config):
         f"仓库总数 <b>{total}</b>　原有受保护 <b>{view['protected']}</b>",
         "",
     ]
+    if view.get("preserved"):
+        lines.append(f"📦 源清单缺失，已保留历史 <b>{view['preserved']}</b> 个")
     for key, label in [
         ("git", "代码归档"),
         ("metadata", "相关数据"),
@@ -198,6 +205,8 @@ def repo_page(view, config, page=0, page_size=6):
             f"归档 {stamp(row.get('git_archived_at'), config.telegram_timezone)}",
             "",
         ]
+        if row.get("source_status") == "not_listed_preserved":
+            lines.insert(len(lines) - 1, "源清单缺失 · 保留已有备份")
     if not view["rows"]:
         lines.append("首次发现尚未完成。")
     return "\n".join(lines), page, pages
@@ -207,6 +216,10 @@ def errors_card(view):
     lines = ["🩺 <b>备份诊断</b>", ""]
     if not view["errors"]:
         lines.append("✅ 没有已报告的失败。运行中的任务和过期状态请查看 /status。")
+    if view.get("preserved"):
+        lines.append(
+            f"📦 {view['preserved']} 个源仓库未列出，已有备份仍保留。详见 /repos。"
+        )
     for error in view["errors"][:10]:
         label = STAGES.get(error.get("stage"), "任务")
         rid = str(error.get("repo_id", "账户级"))

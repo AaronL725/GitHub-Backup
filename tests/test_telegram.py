@@ -98,9 +98,9 @@ class TelegramAccessTests(unittest.TestCase):
             c = config(Path(t))
             c.root.mkdir()
             control = Control(c, "unused", 42)
-            for _ in range(2):
+            for kind in ("git", "metadata"):
                 control.store.emit(
-                    "git", {"errors": [{"stage": "archive", "error": "unavailable"}]}
+                    kind, {"errors": [{"stage": "archive", "error": "unavailable"}]}
                 )
             app = SimpleNamespace(bot=SimpleNamespace(send_message=AsyncMock()))
 

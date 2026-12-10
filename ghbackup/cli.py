@@ -82,12 +82,12 @@ def status(config, max_age=None):
             entry.get("pending")
             or entry.get("drive_pending")
             or entry.get("publish_pending")
-            or entry.get("source_status") != "accessible"
+            or entry.get("source_status") not in ("accessible", "not_listed_preserved")
             or not entry.get("git_snapshot")
             or not entry.get("metadata_snapshot")
         ):
             unhealthy = True
-        if max_age is not None:
+        if max_age is not None and entry.get("source_status") == "accessible":
             row["stale"] = any(
                 age_seconds(entry.get(key)) > max_age
                 for key in ("git_checked_at", "metadata_checked_at")
@@ -95,6 +95,13 @@ def status(config, max_age=None):
             unhealthy |= row["stale"]
         rows.append(row)
     runs = state.get("runs", {"legacy": state.get("last_run", {})})
+    runs.update(
+        {
+            kind: report
+            for kind in ("verify", "drill")
+            if (report := read_json(config.root / f"{kind}-result.json"))
+        }
+    )
     errors = [e for report in runs.values() for e in report.get("errors", [])]
     unhealthy |= bool(errors)
     disk = shutil.disk_usage(config.root)
@@ -326,7 +333,9 @@ def main(argv=None):
             if args.command in ("verify", "drill"):
                 from .telemetry import emit
 
-                emit(config.root, args.command, {"at": utcnow(), "errors": []})
+                report = {"at": utcnow(), "errors": []}
+                atomic_json(config.root / f"{args.command}-result.json", report)
+                emit(config.root, args.command, report)
             print(json.dumps({"ok": True, "command": args.command}))
             return 0
     except Exception as exc:
@@ -340,11 +349,13 @@ def main(argv=None):
                 try:
                     from .telemetry import emit
 
-                    emit(
-                        config.root,
-                        args.command,
-                        {"at": utcnow(), "errors": [{"error": message}]},
-                    )
+                    report = {
+                        "at": utcnow(),
+                        "errors": [{"stage": args.command, "error": message}],
+                    }
+                    if args.command in ("verify", "drill"):
+                        atomic_json(config.root / f"{args.command}-result.json", report)
+                    emit(config.root, args.command, report)
                 except Exception:
                     pass
         return 1

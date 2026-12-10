@@ -394,3 +394,11 @@ class ArchiveTests(unittest.TestCase):
         ]
         self.assertTrue(indexes)
         self.assertTrue(all(path.startswith("_系统/index/10/") for path in indexes))
+
+    def test_git_publication_restore_skips_readable_code_tree(self):
+        point = self.archive.backup("10", "git", complete=True)
+        shutil.rmtree(self.base / "archive/project--10/代码")
+        target = self.base / "objects-only"
+        self.archive.restore("10", target, point, category="git", include_code=False)
+        verify_restored(target, "10")
+        self.assertFalse((target / "repos/10/git/code").exists())

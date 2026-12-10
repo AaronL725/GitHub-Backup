@@ -131,13 +131,29 @@ class Archive:
             )
             detail = result.stderr.lower()
             provider_error = detail.partition("googleapi: error")[2]
-            if any(message in provider_error for message in service_errors) or '"invalid_grant"' in detail:
+            if (
+                any(message in provider_error for message in service_errors)
+                or '"invalid_grant"' in detail
+            ):
                 raise DriveUnavailable(
                     "Drive service, quota or authorization unavailable"
                 )
-            raise BackupError(
-                f"Drive operation failed (rclone exit {result.returncode})"
+            status = re.search(r"googleapi: error (\d{3})\b", detail)
+            reason = (
+                f"Google API {status[1]}"
+                if status
+                else f"rclone exit {result.returncode}"
             )
+            for phrase, label in (
+                ("no space left on device", "local disk full"),
+                ("cannotdownloadabusivefile", "Google blocked an archive download"),
+                ("connection reset", "connection reset"),
+                ("context deadline exceeded", "network deadline exceeded"),
+            ):
+                if phrase in detail:
+                    reason = label
+                    break
+            raise BackupError(f"Drive {args[0]} failed ({reason})")
         return result.stdout
 
     def json(self, relative, default=None):
@@ -381,17 +397,22 @@ class Archive:
     def snapshots(self, repo_id=None):
         self.migrate_index()
         prefix = "_系统/index" + ("/" + repo_id if repo_id else "")
-        listing = json.loads(
+        with tempfile.TemporaryDirectory(dir=self.config.root) as t:
+            root = Path(t)
             self.command(
-                "lsjson", self.path(prefix), "--files-only", "--recursive", missing=True
+                "copy",
+                self.path(prefix),
+                root,
+                "--include",
+                "*.json" if repo_id else "*/*.json",
+                missing=True,
             )
-            or "[]"
-        )
-        paths = [item["Path"] for item in listing if repo_id or "/" in item["Path"]]
-        rows = [self.json(prefix + "/" + path) for path in paths]
+            rows = [read_json(file) for file in root.rglob("*.json")]
         return sorted(rows, key=lambda row: row["time"])
 
-    def restore(self, repo_id, target, snapshot="latest", *, category=None):
+    def restore(
+        self, repo_id, target, snapshot="latest", *, category=None, include_code=True
+    ):
         if target.exists():
             raise BackupError("Restore target must not exist")
         if re.fullmatch(r"[0-9a-f]{32}", snapshot):
@@ -428,13 +449,18 @@ class Archive:
         target.mkdir(parents=True)
         for row in chosen:
             manifest = self.json(folder + "/" + row["control"] + "/manifest.json")
+            files = {
+                key: info
+                for key, info in manifest["files"].items()
+                if include_code or not key.startswith("代码/")
+            }
             Storage(self.config).ensure_space(
-                sum(info["size"] for info in manifest["files"].values())
+                sum(info["size"] for info in files.values())
             )
             history = None
             with tempfile.TemporaryDirectory(dir=self.config.root) as t:
                 stage = Path(t)
-                for prefix in {key.split("/")[0] for key in manifest["files"]}:
+                for prefix in sorted({key.split("/")[0] for key in files}):
                     self.command(
                         "copy",
                         self.path(folder + "/" + manifest["current_prefix"] + prefix),
@@ -442,7 +468,7 @@ class Archive:
                         "--create-empty-src-dirs",
                         missing=True,
                     )
-                for key, info in manifest["files"].items():
+                for key, info in files.items():
                     file = stage / key
                     out = target / "repos" / repo_id / info["original"]
                     if not out.resolve().is_relative_to(target.resolve()):
@@ -497,25 +523,37 @@ class Archive:
         return [r["id"] for r in chosen]
 
     def check(self):
-        rows = [r for r in self.snapshots() if r["complete"]]
-        if not rows:
-            raise BackupError("No completed restore point to verify")
-        categories = {}
-        for row in rows:
-            categories.setdefault(row["repo_id"], set()).add(row["category"])
+        entries = read_json(self.config.root / "state.json", {}).get("repositories", {})
+        points = {
+            rid: {kind: entry[kind + "_snapshot"] for kind in ("git", "metadata")}
+            for rid, entry in entries.items()
+            if entry.get("git_snapshot") and entry.get("metadata_snapshot")
+        }
+        if not points:
+            for row in self.snapshots():
+                if row["complete"]:
+                    points.setdefault(row["repo_id"], {})[row["category"]] = row["id"]
         ids = sorted(
-            rid for rid, kinds in categories.items() if {"git", "metadata"} <= kinds
+            rid for rid, point in points.items() if {"git", "metadata"} <= point.keys()
         )
         if not ids:
             raise BackupError(
                 "No repository has both complete Git and metadata restore points"
             )
         cursor = self.config.root / "plain-verification.json"
-        index = (read_json(cursor, {}).get("index", -1) + 1) % len(ids)
+        previous = read_json(cursor, {})
+        index = (
+            (ids.index(previous["repo_id"]) + 1) % len(ids)
+            if previous.get("repo_id") in ids
+            else 0
+        )
+        rid = ids[index]
         with tempfile.TemporaryDirectory(dir=self.config.root) as t:
-            target = Path(t) / "verify"
-            self.restore(ids[index], target)
             from .controller import verify_restored
 
-            verify_restored(target, ids[index])
-        atomic_json(cursor, {"index": index, "repo_id": ids[index]})
+            for kind in ("git", "metadata"):
+                target = Path(t) / kind
+                self.restore(rid, target, points[rid][kind], category=kind)
+                verify_restored(target, rid)
+                shutil.rmtree(target)
+        atomic_json(cursor, {"index": index, "repo_id": rid})
