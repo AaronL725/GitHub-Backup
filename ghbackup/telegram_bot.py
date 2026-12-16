@@ -6,7 +6,6 @@ import asyncio
 import contextlib
 import datetime as dt
 import fcntl
-import hashlib
 import json
 import logging
 from pathlib import Path
@@ -60,6 +59,17 @@ def command_args(kind):
     if kind not in JOBS:
         raise BackupError("Unsupported Telegram operation")
     return list(JOBS[kind])
+
+
+def incident_key(error, kind):
+    repo, stage = error.get("repo_id"), error.get("stage")
+    if repo and stage:
+        return f"repo:{repo}:stage:{stage}"
+    if repo:
+        return f"repo:{repo}:kind:{kind}"
+    if stage:
+        return "stage:" + str(stage)
+    return "kind:" + str(kind)
 
 
 def keyboard(page=None, pages=None):
@@ -329,17 +339,7 @@ class Control:
                         }
                         incidents = {}
                         for error in errors:
-                            incident = [
-                                error.get("repo_id"),
-                                error.get("stage"),
-                                error.get("error"),
-                            ]
-                            if not error.get("stage"):
-                                incident.append(event["kind"])
-                            key = hashlib.sha256(
-                                json.dumps(incident).encode()
-                            ).hexdigest()
-                            incidents[key] = error
+                            incidents[incident_key(error, event["kind"])] = error
                         due = {
                             key: error
                             for key, error in incidents.items()
@@ -365,12 +365,17 @@ class Control:
                             quiet=True,
                         )
                     self.store.delivered(event["sequence"])
-                if view["healthy"] and self.store.get("has_alert", False):
-                    await self.send(
-                        app.bot,
-                        "🟢 <b>备份已恢复正常</b>\n\n代码、相关数据和私密副本均通过检查。",
-                    )
-                    self.store.put("has_alert", False)
+                if view["healthy"]:
+                    if self.store.get("has_alert", False):
+                        await self.send(
+                            app.bot,
+                            "🟢 <b>备份已恢复正常</b>\n\n代码、相关数据和私密副本均通过检查。",
+                        )
+                        self.store.put("has_alert", False)
+                    if self.store.get("incident_alerts"):
+                        self.store.put("incident_alerts", {})
+                    if self.store.get("stale_alert_at", 0):
+                        self.store.put("stale_alert_at", 0)
                 # Stopped timers or stale backups are visible even when no new event arrives.
                 if (
                     not view["busy"]

@@ -17,7 +17,7 @@ from ghbackup.common import (
     read_json,
     secret,
 )
-from ghbackup.controller import Controller, backup_name
+from ghbackup.controller import Controller, PublishDeferred, backup_name
 from ghbackup.cli import status
 from ghbackup.exporter import validate_metadata, verify_checksums
 from ghbackup.github import APIError, GitHub, SafeRedirect, backup_releases
@@ -245,6 +245,69 @@ class ControllerSafetyTests(unittest.TestCase):
         self.assertNotIn("pending", entry)
         self.assertFalse(entry.get("git_local_capture", False))
         self.ctrl.begin("10", entry, "metadata")
+
+    def test_new_git_capture_requires_room_for_larger_estimate(self):
+        entry = self.ctrl.state["repositories"]["10"]
+        entry["source"]["size"] = 5 * 1024 * 1024
+        cache = self.c.root / "repos/10/git/repository.git"
+        cache.mkdir(parents=True)
+        (cache / "pack").write_bytes(b"x" * 4096)
+        with patch("ghbackup.controller.Storage.fits", return_value=False) as fits:
+            with self.assertRaisesRegex(BackupError, "cannot safely hold"):
+                self.ctrl.begin("10", entry, "git")
+        self.assertGreaterEqual(fits.call_args.args[0], 5 * 1024**3)
+        self.assertNotIn("pending", entry)
+
+    def test_incomplete_git_cache_is_released_after_durable_capture(self):
+        entry = self.ctrl.state["repositories"]["10"]
+        self.c.evict_completed_cache = True
+        entry["git_retry"] = True
+        cache = self.c.root / "repos/10/git/repository.git"
+        cache.mkdir(parents=True)
+        (cache / "partial").write_text("already archived elsewhere")
+        self.ctrl.evict_cache("10", entry)
+        self.assertFalse(cache.exists())
+
+    def test_failed_publish_backs_off_before_hydrating_again(self):
+        entry = self.ctrl.state["repositories"]["10"]
+        entry.update(publish_pending=True, git_snapshot="complete-capture")
+        self.ctrl.defer_publish(entry)
+        self.assertEqual(entry["publish_failures"], 1)
+        self.assertTrue(entry["publish_retry_at"])
+        with patch.object(self.ctrl, "ensure_target") as target:
+            with self.assertRaisesRegex(PublishDeferred, "deferred"):
+                self.ctrl.publish("10", entry)
+        target.assert_not_called()
+        entry["publish_retry_at"] = "2000-01-01T00:00:00+00:00"
+        with patch.object(
+            self.ctrl, "ensure_target", side_effect=BackupError("stop test")
+        ) as target:
+            with self.assertRaisesRegex(BackupError, "stop test"):
+                self.ctrl.publish("10", entry)
+        target.assert_called_once()
+
+    def test_deferred_publish_remains_visible_in_run_errors(self):
+        entry = self.ctrl.state["repositories"]["10"]
+        target = self.ctrl.ensure_target("10", entry)
+        entry.update(
+            publish_pending=True,
+            git_snapshot="complete-capture",
+            publish_retry_at="2999-01-01T00:00:00+00:00",
+        )
+        atomic_json(self.c.root / "repos/10/git/manifest.json", {"refs": {}})
+        with (
+            patch.object(self.ctrl, "collect_git"),
+            patch.object(self.ctrl, "checked_target", return_value=target),
+            patch.object(self.ctrl, "destination_git") as destination_git,
+        ):
+            destination_git.remote_refs.return_value = {}
+            with self.assertRaisesRegex(BackupError, "incomplete"):
+                self.ctrl.sync("git")
+        self.assertEqual(self.ctrl.state["last_run"]["errors"][0]["stage"], "publish")
+        self.assertIn(
+            "deferred", self.ctrl.state["last_run"]["errors"][0]["error"]
+        )
+        self.assertEqual(entry["publish_retry_at"], "2999-01-01T00:00:00+00:00")
 
     def test_ready_capture_is_pinned_locally_when_drive_fails(self):
         entry = self.ctrl.state["repositories"]["10"]

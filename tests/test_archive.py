@@ -1,10 +1,12 @@
 """Real Git/rclone tests in local temporary directories; no external accounts."""
 
 import json
+import errno
 from pathlib import Path
 import shutil
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from ghbackup.archive import Archive
 from ghbackup.common import atomic_json
@@ -314,6 +316,94 @@ class ArchiveTests(unittest.TestCase):
                 "default_branch": "main",
                 "wiki_status": "disabled",
             },
+        )
+
+    def saved_manifest(self):
+        catalog = self.archive.json("_系统/repos.json")
+        snapshot = self.archive.snapshots("10")[-1]
+        return self.archive.json(
+            catalog["10"] + "/" + snapshot["control"] + "/manifest.json"
+        )
+
+    def test_code_export_is_optional_when_git_history_alone_fills_work_volume(self):
+        with patch(
+            "ghbackup.archive.Storage.fits",
+            side_effect=lambda additional=0, reserve=True: not reserve,
+        ):
+            point = self.archive.backup("10", "git", complete=True)
+        manifest = self.saved_manifest()
+        self.assertFalse(manifest["code_exported"])
+        self.assertNotIn("代码/README.md", manifest["files"])
+        self.assertIn("Git历史/repository.git/HEAD", manifest["files"])
+        restored = self.base / "restored-git-only"
+        self.archive.restore("10", restored, point, category="git")
+        verify_restored(restored, "10")
+        self.assertFalse((restored / "repos/10/git/code").exists())
+        content = self.git.command(
+            "-C",
+            restored / "repos/10/git/repository.git",
+            "show",
+            "refs/heads/main:README.md",
+        )
+        self.assertEqual(content, "first version\n")
+
+    def test_full_code_export_disk_error_falls_back_to_complete_git_history(self):
+        with patch(
+            "ghbackup.archive.export_code",
+            side_effect=OSError(errno.ENOSPC, "full"),
+        ):
+            self.archive.backup("10", "git", complete=True)
+        manifest = self.saved_manifest()
+        self.assertFalse(manifest["code_exported"])
+        self.assertIn("Git历史/repository.git/HEAD", manifest["files"])
+        self.assertNotIn("代码/README.md", manifest["files"])
+
+    def test_incomplete_lfs_downloads_are_not_archived(self):
+        partial = self.bare / "lfs/incomplete/partial-download"
+        partial.parent.mkdir(parents=True)
+        partial.write_bytes(b"partial")
+        self.archive.backup("10", "git", complete=True)
+        manifest = self.saved_manifest()
+        self.assertFalse(
+            any("lfs/incomplete" in path for path in manifest["files"])
+        )
+
+    def test_skipped_code_export_clears_current_code_and_preserves_history(self):
+        first = self.archive.backup("10", "git", complete=True)
+        visible = self.base / "archive/project--10/代码/README.md"
+        self.assertEqual(visible.read_text(), "first version\n")
+        (self.work / "README.md").write_text("second version\n")
+        self.commit()
+        self.git.fetch(str(self.work), self.bare, "main")
+        self.manifest()
+        with patch(
+            "ghbackup.archive.Storage.fits",
+            side_effect=lambda additional=0, reserve=True: not reserve,
+        ):
+            second = self.archive.backup("10", "git", complete=True)
+        self.assertFalse(self.saved_manifest()["code_exported"])
+        self.assertFalse(visible.exists())
+
+        restored_first = self.base / "restored-first-code"
+        self.archive.restore("10", restored_first, first, category="git")
+        verify_restored(restored_first, "10")
+        self.assertEqual(
+            (restored_first / "repos/10/git/code/README.md").read_text(),
+            "first version\n",
+        )
+
+        restored_second = self.base / "restored-second-code"
+        self.archive.restore("10", restored_second, second, category="git")
+        verify_restored(restored_second, "10")
+        self.assertFalse((restored_second / "repos/10/git/code").exists())
+        self.assertEqual(
+            self.git.command(
+                "-C",
+                restored_second / "repos/10/git/repository.git",
+                "show",
+                "refs/heads/main:README.md",
+            ),
+            "second version\n",
         )
 
     def test_files_are_readable_and_old_code_restores_after_updates(self):

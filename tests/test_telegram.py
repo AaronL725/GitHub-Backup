@@ -69,6 +69,18 @@ class TelegramStoreTests(unittest.TestCase):
 
 
 class TelegramAccessTests(unittest.TestCase):
+    def monitor_once(self, control, app):
+        async def once():
+            task = asyncio.create_task(control.monitor(app))
+            await asyncio.sleep(0.03)
+            task.cancel()
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
+
+        asyncio.run(once())
+
     def test_failed_telegram_send_does_not_acknowledge_durable_event(self):
         with tempfile.TemporaryDirectory() as t:
             c = config(Path(t))
@@ -116,6 +128,155 @@ class TelegramAccessTests(unittest.TestCase):
             asyncio.run(once())
             self.assertEqual(app.bot.send_message.await_count, 1)
             self.assertEqual(control.store.pending(), [])
+
+    def test_changing_errors_for_one_repository_do_not_repeat_alerts(self):
+        with tempfile.TemporaryDirectory() as t:
+            c = config(Path(t))
+            c.root.mkdir()
+            control = Control(c, "unused", 42)
+            control.store.emit(
+                "git",
+                {
+                    "errors": [
+                        {
+                            "repo_id": "1498876696",
+                            "stage": "git",
+                            "error": "OSError",
+                        }
+                    ]
+                },
+            )
+            control.store.emit(
+                "git",
+                {
+                    "errors": [
+                        {
+                            "repo_id": "1498876696",
+                            "stage": "git",
+                            "error": "different wording for the same fault",
+                        }
+                    ]
+                },
+            )
+            app = SimpleNamespace(bot=SimpleNamespace(send_message=AsyncMock()))
+
+            async def once():
+                task = asyncio.create_task(control.monitor(app))
+                await asyncio.sleep(0.03)
+                task.cancel()
+                try:
+                    await task
+                except asyncio.CancelledError:
+                    pass
+
+            asyncio.run(once())
+            self.assertEqual(app.bot.send_message.await_count, 1)
+            self.assertEqual(control.store.pending(), [])
+
+    def test_new_stage_for_same_repository_is_not_suppressed(self):
+        with tempfile.TemporaryDirectory() as t:
+            c = config(Path(t))
+            c.root.mkdir()
+            control = Control(c, "unused", 42)
+            for stage, error in (
+                ("git", "collection failed"),
+                ("publish", "mirror failed"),
+            ):
+                control.store.emit(
+                    "git",
+                    {
+                        "errors": [
+                            {
+                                "repo_id": "1498876696",
+                                "stage": stage,
+                                "error": error,
+                            }
+                        ]
+                    },
+                )
+            app = SimpleNamespace(bot=SimpleNamespace(send_message=AsyncMock()))
+            self.monitor_once(control, app)
+            self.assertEqual(app.bot.send_message.await_count, 2)
+            self.assertEqual(control.store.pending(), [])
+
+    def test_multiple_new_stages_are_combined_in_one_alert(self):
+        with tempfile.TemporaryDirectory() as t:
+            c = config(Path(t))
+            c.root.mkdir()
+            control = Control(c, "unused", 42)
+            control.store.emit(
+                "git",
+                {
+                    "errors": [
+                        {"repo_id": "10", "stage": "git", "error": "collection"},
+                        {"repo_id": "10", "stage": "publish", "error": "mirror"},
+                    ]
+                },
+            )
+            app = SimpleNamespace(bot=SimpleNamespace(send_message=AsyncMock()))
+            self.monitor_once(control, app)
+            self.assertEqual(app.bot.send_message.await_count, 1)
+            self.assertEqual(len(control.store.get("incident_alerts")), 2)
+
+    def test_new_failure_after_recovery_is_not_suppressed_by_old_alert(self):
+        with tempfile.TemporaryDirectory() as t:
+            c = config(Path(t))
+            c.root.mkdir()
+            c.telegram_daily_digest_hour = 24
+            control = Control(c, "unused", 42)
+            app = SimpleNamespace(bot=SimpleNamespace(send_message=AsyncMock()))
+
+            def write_state(error=None):
+                now = dt.datetime.now(dt.timezone.utc).isoformat()
+                runs = {
+                    "git": {"at": now, "errors": [error] if error else []},
+                    "metadata": {"at": now, "errors": []},
+                }
+                atomic_json(
+                    c.root / "state.json",
+                    {
+                        "schema": 1,
+                        "last_discovery": now,
+                        "last_run": runs["git"],
+                        "runs": runs,
+                        "repositories": {
+                            "123": {
+                                "name": "project",
+                                "source_status": "accessible",
+                                "git_snapshot": "git",
+                                "metadata_snapshot": "metadata",
+                                "git_checked_at": now,
+                                "metadata_checked_at": now,
+                                "published_at": now,
+                            }
+                        },
+                    },
+                )
+
+            first = {
+                "repo_id": "123",
+                "stage": "git",
+                "error": "first failure",
+            }
+            write_state(first)
+            control.store.emit("git", {"errors": [first]})
+            self.monitor_once(control, app)
+            self.assertEqual(app.bot.send_message.await_count, 1)
+
+            write_state()
+            self.monitor_once(control, app)
+            self.assertFalse(control.store.get("has_alert"))
+            self.assertEqual(control.store.get("incident_alerts"), {})
+
+            second = {
+                "repo_id": "123",
+                "stage": "publish",
+                "error": "different failure",
+            }
+            write_state(second)
+            control.store.emit("git", {"errors": [second]})
+            self.monitor_once(control, app)
+            self.assertEqual(app.bot.send_message.await_count, 3)
 
     def test_both_numeric_identity_and_private_chat_required(self):
         def update(user, chat, kind):

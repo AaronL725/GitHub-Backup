@@ -74,6 +74,7 @@ def status(config, max_age=None):
                 "published_at",
                 "pending",
                 "publish_pending",
+                "publish_retry_at",
                 "drive_pending",
             )
         }
