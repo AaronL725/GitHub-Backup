@@ -32,6 +32,10 @@ UNSUPPORTED = {
 LARGE_GIT_PUSH_BYTES = 2 * 1024**3
 
 
+class PublishDeferred(BackupError):
+    pass
+
+
 def backup_name(name, repo_id):
     suffix = "--" + str(int(repo_id))
     return name[: 100 - len(suffix)] + suffix
@@ -519,11 +523,15 @@ class Controller:
             raise BackupError("Unarchived previous capture; collection refused")
         if category == "git":
             cache = self.root / "repos" / rid / "git"
-            additional = (
+            cached = (
                 Storage.tree_bytes(cache)
                 if (cache / "repository.git").exists() or (cache / "wiki.git").exists()
                 else 0
-            ) or max(0, int(entry.get("source", {}).get("size") or 0) * 1024)
+            )
+            repository_size = max(
+                0, int(entry.get("source", {}).get("size") or 0) * 1024
+            )
+            additional = max(cached, repository_size)
             if not Storage(self.c).fits(additional):
                 raise BackupError(
                     "Local work disk cannot safely hold another Git capture; "
@@ -761,7 +769,9 @@ class Controller:
         if retry_at and dt.datetime.fromisoformat(retry_at) > dt.datetime.now(
             dt.timezone.utc
         ):
-            return
+            raise PublishDeferred(
+                "Private mirror retry is deferred after an earlier failure"
+            )
         target = self.ensure_target(rid, entry)
         folder = self.root / "repos" / rid / "git" / "repository.git"
         if not folder.exists() and self.c.evict_completed_cache:
@@ -1118,6 +1128,10 @@ class Controller:
                 try:
                     if target_available:
                         self.publish(rid, entry)
+                except PublishDeferred as exc:
+                    errors.append(
+                        {"repo_id": rid, "stage": "publish", "error": str(exc)}
+                    )
                 except Exception as exc:
                     message = (
                         str(exc) if isinstance(exc, BackupError) else type(exc).__name__

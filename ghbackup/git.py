@@ -144,13 +144,15 @@ class Git:
         )
 
     def lfs(self, folder: Path, ensure_space=None):
-        required = self.lfs_required_bytes(folder)
-        if ensure_space:
-            ensure_space(required)
-        self.command("-C", folder, "lfs", "fetch", "--all", "origin")
-        verified = self.verify_lfs(folder)
-        shutil.rmtree(folder / "lfs" / "incomplete", ignore_errors=True)
-        return verified
+        try:
+            required = self.lfs_required_bytes(folder)
+            if ensure_space:
+                ensure_space(required)
+            self.command("-C", folder, "lfs", "fetch", "--all", "origin")
+            return self.verify_lfs(folder)
+        finally:
+            for name in ("incomplete", "tmp"):
+                shutil.rmtree(folder / "lfs" / name, ignore_errors=True)
 
     def verify_lfs(self, folder: Path):
         output = self.command("-C", folder, "lfs", "ls-files", "--all", "--long")
@@ -217,10 +219,19 @@ class Git:
         remote = self.remote_refs(url).get(ref)
         if remote in commits:
             commits = commits[commits.index(remote) + 1 :]
+
+        def push(batch):
+            tip = batch[-1]
+            try:
+                self.command("-C", folder, "push", "--force", url, f"{tip}:{ref}")
+            except BackupError:
+                if len(batch) == 1:
+                    raise
+                middle = len(batch) // 2
+                push(batch[:middle])
+                push(batch[middle:])
+
         for index in range(0, len(commits), batch_size):
-            tip = commits[min(index + batch_size, len(commits)) - 1]
-            self.command(
-                "-C", folder, "push", "--force", url, f"{tip}:{ref}"
-            )
+            push(commits[index : index + batch_size])
         if self.remote_refs(url).get(ref) != expected:
             raise BackupError("Destination branch did not reach captured ref")

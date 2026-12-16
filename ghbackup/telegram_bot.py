@@ -362,12 +362,17 @@ class Control:
                             quiet=True,
                         )
                     self.store.delivered(event["sequence"])
-                if view["healthy"] and self.store.get("has_alert", False):
-                    await self.send(
-                        app.bot,
-                        "🟢 <b>备份已恢复正常</b>\n\n代码、相关数据和私密副本均通过检查。",
-                    )
-                    self.store.put("has_alert", False)
+                if view["healthy"]:
+                    if self.store.get("has_alert", False):
+                        await self.send(
+                            app.bot,
+                            "🟢 <b>备份已恢复正常</b>\n\n代码、相关数据和私密副本均通过检查。",
+                        )
+                        self.store.put("has_alert", False)
+                    if self.store.get("incident_alerts"):
+                        self.store.put("incident_alerts", {})
+                    if self.store.get("stale_alert_at", 0):
+                        self.store.put("stale_alert_at", 0)
                 # Stopped timers or stale backups are visible even when no new event arrives.
                 if (
                     not view["busy"]

@@ -51,3 +51,18 @@ class StorageTests(unittest.TestCase):
                     Storage(c).ensure_space()
                 Storage(c).ensure_space(32, reserve=False)
             self.assertEqual(file.read_text(), "original")
+
+    def test_cleanup_removes_incomplete_lfs_transfers(self):
+        with tempfile.TemporaryDirectory() as t:
+            c = config(Path(t))
+            paths = [
+                c.root / "repos/10/git/repository.git/lfs/incomplete",
+                c.root / "repos/10/git/repository.git/lfs/tmp",
+                c.root
+                / "drive-queue/capture/repos/10/git/repository.git/lfs/incomplete",
+            ]
+            for path in paths:
+                path.mkdir(parents=True)
+                (path / "partial").write_bytes(b"partial")
+            self.assertEqual(Storage(c).cleanup(), 3)
+            self.assertTrue(all(not path.exists() for path in paths))

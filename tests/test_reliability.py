@@ -34,6 +34,34 @@ class ReliabilityTests(unittest.TestCase):
                 git.refs(work)["refs/heads/main"],
             )
 
+    def test_large_branch_publish_splits_a_rejected_batch(self):
+        class FlakyGit(Git):
+            reject_first_push = True
+
+            def command(self, *args, **kwargs):
+                if self.reject_first_push and "push" in args:
+                    self.reject_first_push = False
+                    raise BackupError("pack too large")
+                return super().command(*args, **kwargs)
+
+        with tempfile.TemporaryDirectory() as t:
+            root = Path(t)
+            work, target = root / "work", root / "target.git"
+            git = FlakyGit()
+            git.command("init", "-b", "main", work)
+            git.command("-C", work, "config", "user.name", "Test")
+            git.command("-C", work, "config", "user.email", "test@example.invalid")
+            git.command("init", "--bare", target)
+            for index in range(4):
+                (work / "history.txt").write_text(str(index))
+                git.command("-C", work, "add", "history.txt")
+                git.command("-C", work, "commit", "-m", f"commit {index}")
+            git.push_branch_incremental(work, str(target), "main", 4)
+            self.assertEqual(
+                git.refs(target)["refs/heads/main"],
+                git.refs(work)["refs/heads/main"],
+            )
+
     def test_lfs_inventory_reserves_space_before_any_download(self):
         git = Git()
         oid = "a" * 64
@@ -49,6 +77,26 @@ class ReliabilityTests(unittest.TestCase):
                     ),
                 )
             self.assertNotIn("fetch", command.call_args.args)
+
+    def test_failed_lfs_download_removes_partial_files(self):
+        with tempfile.TemporaryDirectory() as t:
+            folder = Path(t)
+            for name in ("incomplete", "tmp"):
+                path = folder / "lfs" / name
+                path.mkdir(parents=True)
+                (path / "partial").write_bytes(b"partial")
+            git = Git()
+
+            def command(*args, **kwargs):
+                if "ls-files" in args:
+                    return '{"files": []}'
+                raise BackupError("transfer interrupted")
+
+            with patch.object(git, "command", side_effect=command):
+                with self.assertRaisesRegex(BackupError, "interrupted"):
+                    git.lfs(folder)
+            self.assertFalse((folder / "lfs" / "incomplete").exists())
+            self.assertFalse((folder / "lfs" / "tmp").exists())
 
     def test_metadata_rename_validates_old_paths_before_moving(self):
         with tempfile.TemporaryDirectory() as t:

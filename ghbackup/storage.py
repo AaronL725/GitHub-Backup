@@ -61,6 +61,16 @@ class Storage:
         for path in self.c.root.glob("repos/*/.metadata-baseline-building"):
             shutil.rmtree(path)
             removed += 1
+        for pattern in (
+            "repos/*/git/*/lfs/incomplete",
+            "repos/*/git/*/lfs/tmp",
+            "drive-queue/*/repos/*/git/*/lfs/incomplete",
+            "drive-queue/*/repos/*/git/*/lfs/tmp",
+        ):
+            for path in self.c.root.glob(pattern):
+                if path.is_dir():
+                    shutil.rmtree(path)
+                    removed += 1
         # Explicit recovery exports expire; unfinished backup captures never do.
         output = Path("/restore")
         if self.c.local_storage_limit_bytes and output.exists():

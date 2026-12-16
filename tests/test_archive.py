@@ -368,6 +368,44 @@ class ArchiveTests(unittest.TestCase):
             any("lfs/incomplete" in path for path in manifest["files"])
         )
 
+    def test_skipped_code_export_clears_current_code_and_preserves_history(self):
+        first = self.archive.backup("10", "git", complete=True)
+        visible = self.base / "archive/project--10/代码/README.md"
+        self.assertEqual(visible.read_text(), "first version\n")
+        (self.work / "README.md").write_text("second version\n")
+        self.commit()
+        self.git.fetch(str(self.work), self.bare, "main")
+        self.manifest()
+        with patch(
+            "ghbackup.archive.Storage.fits",
+            side_effect=lambda additional=0, reserve=True: not reserve,
+        ):
+            second = self.archive.backup("10", "git", complete=True)
+        self.assertFalse(self.saved_manifest()["code_exported"])
+        self.assertFalse(visible.exists())
+
+        restored_first = self.base / "restored-first-code"
+        self.archive.restore("10", restored_first, first, category="git")
+        verify_restored(restored_first, "10")
+        self.assertEqual(
+            (restored_first / "repos/10/git/code/README.md").read_text(),
+            "first version\n",
+        )
+
+        restored_second = self.base / "restored-second-code"
+        self.archive.restore("10", restored_second, second, category="git")
+        verify_restored(restored_second, "10")
+        self.assertFalse((restored_second / "repos/10/git/code").exists())
+        self.assertEqual(
+            self.git.command(
+                "-C",
+                restored_second / "repos/10/git/repository.git",
+                "show",
+                "refs/heads/main:README.md",
+            ),
+            "second version\n",
+        )
+
     def test_files_are_readable_and_old_code_restores_after_updates(self):
         first = self.archive.backup("10", "git", complete=True)
         visible = self.base / "archive/project--10/代码/README.md"

@@ -369,7 +369,7 @@ class Archive:
             }
             prefixes = (
                 ["Git历史", "代码"]
-                if category == "git" and code_exported
+                if category == "git" and complete
                 else ["Git历史"]
                 if category == "git"
                 else ["元数据"]

@@ -69,6 +69,18 @@ class TelegramStoreTests(unittest.TestCase):
 
 
 class TelegramAccessTests(unittest.TestCase):
+    def monitor_once(self, control, app):
+        async def once():
+            task = asyncio.create_task(control.monitor(app))
+            await asyncio.sleep(0.03)
+            task.cancel()
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
+
+        asyncio.run(once())
+
     def test_failed_telegram_send_does_not_acknowledge_durable_event(self):
         with tempfile.TemporaryDirectory() as t:
             c = config(Path(t))
@@ -160,6 +172,66 @@ class TelegramAccessTests(unittest.TestCase):
             asyncio.run(once())
             self.assertEqual(app.bot.send_message.await_count, 1)
             self.assertEqual(control.store.pending(), [])
+
+    def test_new_failure_after_recovery_is_not_suppressed_by_old_alert(self):
+        with tempfile.TemporaryDirectory() as t:
+            c = config(Path(t))
+            c.root.mkdir()
+            c.telegram_daily_digest_hour = 24
+            control = Control(c, "unused", 42)
+            app = SimpleNamespace(bot=SimpleNamespace(send_message=AsyncMock()))
+
+            def write_state(error=None):
+                now = dt.datetime.now(dt.timezone.utc).isoformat()
+                runs = {
+                    "git": {"at": now, "errors": [error] if error else []},
+                    "metadata": {"at": now, "errors": []},
+                }
+                atomic_json(
+                    c.root / "state.json",
+                    {
+                        "schema": 1,
+                        "last_discovery": now,
+                        "last_run": runs["git"],
+                        "runs": runs,
+                        "repositories": {
+                            "123": {
+                                "name": "project",
+                                "source_status": "accessible",
+                                "git_snapshot": "git",
+                                "metadata_snapshot": "metadata",
+                                "git_checked_at": now,
+                                "metadata_checked_at": now,
+                                "published_at": now,
+                            }
+                        },
+                    },
+                )
+
+            first = {
+                "repo_id": "123",
+                "stage": "git",
+                "error": "first failure",
+            }
+            write_state(first)
+            control.store.emit("git", {"errors": [first]})
+            self.monitor_once(control, app)
+            self.assertEqual(app.bot.send_message.await_count, 1)
+
+            write_state()
+            self.monitor_once(control, app)
+            self.assertFalse(control.store.get("has_alert"))
+            self.assertEqual(control.store.get("incident_alerts"), {})
+
+            second = {
+                "repo_id": "123",
+                "stage": "publish",
+                "error": "different failure",
+            }
+            write_state(second)
+            control.store.emit("git", {"errors": [second]})
+            self.monitor_once(control, app)
+            self.assertEqual(app.bot.send_message.await_count, 3)
 
     def test_both_numeric_identity_and_private_chat_required(self):
         def update(user, chat, kind):
