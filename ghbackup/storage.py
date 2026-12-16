@@ -1,5 +1,6 @@
 """Bounded work volume and cleanup, called under the controller lock."""
 
+import stat
 import shutil
 import time
 from pathlib import Path
@@ -23,9 +24,26 @@ class Storage:
         if self.c.root.stat().st_dev != Path("/restore").stat().st_dev:
             raise BackupError("Restore output must share the bounded work volume")
 
-    def ensure_space(self, additional=0, *, reserve=True):
+    @staticmethod
+    def tree_bytes(path):
+        if not path.exists():
+            return 0
+        total = 0
+        for item in path.rglob("*"):
+            try:
+                info = item.lstat()
+            except FileNotFoundError:
+                continue
+            if stat.S_ISREG(info.st_mode):
+                total += info.st_blocks * 512
+        return total
+
+    def fits(self, additional=0, *, reserve=True):
         minimum = self.c.minimum_free_bytes if reserve else 0
-        if shutil.disk_usage(self.c.root).free < minimum + additional:
+        return shutil.disk_usage(self.c.root).free >= minimum + additional
+
+    def ensure_space(self, additional=0, *, reserve=True):
+        if not self.fits(additional, reserve=reserve):
             raise BackupError(
                 "Local storage budget exhausted; pending backups are retained"
             )

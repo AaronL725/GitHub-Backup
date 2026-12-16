@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import datetime as dt
+import errno
 import hashlib
 import json
 import os
@@ -99,6 +100,40 @@ def export_code(repository, branch, output):
         process.stdin.close()
         process.wait()
         process.stdout.close()
+
+
+def code_export_size(repository, branch):
+    if not branch:
+        return 0
+    git = Git()
+    if f"refs/heads/{branch}" not in git.refs(repository):
+        return 0
+    tree = git.command(
+        "-C", repository, "ls-tree", "-r", "-l", "-z", "--full-tree", branch
+    )
+    inventory = json.loads(
+        git.command("-C", repository, "lfs", "ls-files", branch, "--json") or "{}"
+    )
+    lfs_sizes = {
+        item["name"]: item["size"]
+        for item in (inventory.get("files") or [])
+        if isinstance(item.get("name"), str)
+        and type(item.get("size")) is int
+        and item["size"] >= 0
+    }
+    total = entries = 0
+    for row in tree.split("\0"):
+        if not row:
+            continue
+        metadata, name = row.split("\t", 1)
+        _, kind, _, size = metadata.split()
+        entries += 1
+        if kind == "blob" and size.isdigit():
+            total += lfs_sizes.get(name, int(size))
+        else:
+            total += lfs_sizes.get(name, 0)
+    # Leave room for block rounding, directory entries and a small estimation margin.
+    return total + entries * 4096 + max(16 * 1024**2, total // 100)
 
 
 class Archive:
@@ -261,6 +296,7 @@ class Archive:
             folder = self.repo_folder(repo, workspace)
             mapping = {}
             directories = []
+            code_exported = False
             if category == "git":
                 dest = stage / "Git历史"
                 dest.mkdir()
@@ -270,6 +306,7 @@ class Archive:
                     if "hooks" in rel.parts or tuple(rel.parts[1:3]) in [
                         ("lfs", "logs"),
                         ("lfs", "tmp"),
+                        ("lfs", "incomplete"),
                     ]:
                         continue
                     if item.name == "FETCH_HEAD":
@@ -286,16 +323,28 @@ class Archive:
                     os.link(item, out)
                     mapping[str(out.relative_to(stage))] = "git/" + str(rel)
                 if complete:
-                    export_code(
-                        source / "git/repository.git",
-                        repo.get("default_branch"),
-                        stage / "代码",
+                    required = code_export_size(
+                        source / "git/repository.git", repo.get("default_branch")
                     )
-                    for item in (stage / "代码").rglob("*"):
-                        if item.is_file():
-                            mapping[str(item.relative_to(stage))] = "git/code/" + str(
-                                item.relative_to(stage / "代码")
+                    if Storage(self.config).fits(required):
+                        try:
+                            export_code(
+                                source / "git/repository.git",
+                                repo.get("default_branch"),
+                                stage / "代码",
                             )
+                            code_exported = True
+                        except OSError as exc:
+                            if exc.errno not in (errno.ENOSPC, errno.EDQUOT):
+                                raise
+                            shutil.rmtree(stage / "代码", ignore_errors=True)
+                    if code_exported:
+                        for item in (stage / "代码").rglob("*"):
+                            if item.is_file():
+                                mapping[str(item.relative_to(stage))] = (
+                                    "git/code/"
+                                    + str(item.relative_to(stage / "代码"))
+                                )
             else:
                 metadata = source / "metadata"
                 exported = metadata / "export/repositories" / repo["name"]
@@ -320,7 +369,7 @@ class Archive:
             }
             prefixes = (
                 ["Git历史", "代码"]
-                if category == "git" and complete
+                if category == "git" and code_exported
                 else ["Git历史"]
                 if category == "git"
                 else ["元数据"]
@@ -352,6 +401,7 @@ class Archive:
                 "control": control,
                 "files": files,
                 "directories": directories,
+                **({"code_exported": code_exported} if category == "git" else {}),
             }
             self.upload_json(
                 folder + "/" + control + "/manifest.json", manifest, workspace

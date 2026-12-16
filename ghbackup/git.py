@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import json
 from pathlib import Path
 import re
 import shlex
+import shutil
 import sys
 
 from .common import BackupError, clean_env, run, sha256
@@ -60,6 +62,12 @@ class Git:
                 "maintenance.auto=false",
                 "-c",
                 "core.hooksPath=/dev/null",
+                "-c",
+                "pack.threads=1",
+                "-c",
+                "pack.windowMemory=128m",
+                "-c",
+                "pack.deltaCacheSize=64m",
                 *args,
             ],
             env=self.env,
@@ -115,9 +123,34 @@ class Git:
         if self.refs(folder) != self.remote_refs(url):
             raise BackupError("Source refs changed during collection; retry required")
 
-    def lfs(self, folder: Path):
+    def lfs_required_bytes(self, folder: Path):
+        output = self.command("-C", folder, "lfs", "ls-files", "--all", "--json")
+        try:
+            files = (json.loads(output or "{}") or {}).get("files") or []
+            objects = {}
+            for item in files:
+                oid, size = item.get("oid"), item.get("size")
+                if not re.fullmatch(r"[0-9a-f]{64}", oid or "") or (
+                    type(size) is not int or size < 0
+                ):
+                    raise ValueError
+                objects[oid] = max(objects.get(oid, 0), size)
+        except (AttributeError, TypeError, ValueError, json.JSONDecodeError):
+            raise BackupError("Invalid Git LFS inventory") from None
+        return sum(
+            size
+            for oid, size in objects.items()
+            if not (folder / "lfs" / "objects" / oid[:2] / oid[2:4] / oid).is_file()
+        )
+
+    def lfs(self, folder: Path, ensure_space=None):
+        required = self.lfs_required_bytes(folder)
+        if ensure_space:
+            ensure_space(required)
         self.command("-C", folder, "lfs", "fetch", "--all", "origin")
-        return self.verify_lfs(folder)
+        verified = self.verify_lfs(folder)
+        shutil.rmtree(folder / "lfs" / "incomplete", ignore_errors=True)
+        return verified
 
     def verify_lfs(self, folder: Path):
         output = self.command("-C", folder, "lfs", "ls-files", "--all", "--long")
@@ -171,3 +204,23 @@ class Git:
         }
         if actual != expected:
             raise BackupError("Destination refs do not match captured refs")
+
+    def push_branch_incremental(self, folder: Path, url: str, branch: str, batch_size=4):
+        """Advance a large branch through its history so each push stays bounded."""
+        ref = "refs/heads/" + branch
+        expected = self.refs(folder).get(ref)
+        if not expected:
+            return
+        commits = self.command(
+            "-C", folder, "rev-list", "--reverse", "--topo-order", ref
+        ).splitlines()
+        remote = self.remote_refs(url).get(ref)
+        if remote in commits:
+            commits = commits[commits.index(remote) + 1 :]
+        for index in range(0, len(commits), batch_size):
+            tip = commits[min(index + batch_size, len(commits)) - 1]
+            self.command(
+                "-C", folder, "push", "--force", url, f"{tip}:{ref}"
+            )
+        if self.remote_refs(url).get(ref) != expected:
+            raise BackupError("Destination branch did not reach captured ref")

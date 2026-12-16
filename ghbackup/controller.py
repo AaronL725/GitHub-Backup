@@ -29,6 +29,9 @@ UNSUPPORTED = {
 }
 
 
+LARGE_GIT_PUSH_BYTES = 2 * 1024**3
+
+
 def backup_name(name, repo_id):
     suffix = "--" + str(int(repo_id))
     return name[: 100 - len(suffix)] + suffix
@@ -123,6 +126,7 @@ class Controller:
         (recovery / "RESTORE.txt").write_text(
             "Files are plain text/binary, not encrypted. The code directory is the default branch; "
             "Git history contains all captured branches, tags, PR refs and LFS objects. "
+            "If a restore point says code_exported=false, restore its Git history and check out the default branch for readable code. "
             "Use ghbackup snapshots and ghbackup restore to reconstruct a restore point from current files "
             "and older file versions. Google Drive access is required; source GitHub credentials are not.\n"
         )
@@ -513,7 +517,20 @@ class Controller:
     def begin(self, rid, entry, category, *, full=False):
         if entry.get("pending"):
             raise BackupError("Unarchived previous capture; collection refused")
-        Storage(self.c).ensure_space()
+        if category == "git":
+            cache = self.root / "repos" / rid / "git"
+            additional = (
+                Storage.tree_bytes(cache)
+                if (cache / "repository.git").exists() or (cache / "wiki.git").exists()
+                else 0
+            ) or max(0, int(entry.get("source", {}).get("size") or 0) * 1024)
+            if not Storage(self.c).fits(additional):
+                raise BackupError(
+                    "Local work disk cannot safely hold another Git capture; "
+                    "the queued version is retained"
+                )
+        else:
+            Storage(self.c).ensure_space()
         (self.root / "repos" / rid).mkdir(parents=True, exist_ok=True, mode=0o700)
         entry["pending"] = {
             "category": category,
@@ -588,10 +605,11 @@ class Controller:
         entry["git_retry"] = True
         self.save()
         self.source_git.fetch(url, git_dir, repo.get("default_branch"))
-        lfs = self.source_git.lfs(git_dir)
+        check_lfs_space = lambda amount: Storage(self.c).ensure_space(amount)
+        lfs = self.source_git.lfs(git_dir, ensure_space=check_lfs_space)
         if wiki_refs and wiki_status == "present":
             self.source_git.fetch(wiki_url, folder / "wiki.git", "master")
-            self.source_git.lfs(folder / "wiki.git")
+            self.source_git.lfs(folder / "wiki.git", ensure_space=check_lfs_space)
             expected["wiki_refs"] = self.source_git.refs(folder / "wiki.git")
             if expected["wiki_refs"] != self.source_git.remote_refs(wiki_url):
                 raise BackupError("Wiki refs changed during collection; retry required")
@@ -739,6 +757,11 @@ class Controller:
             or entry.get("git_retry")
         ):
             raise BackupError("Publishing requires a completed durable capture")
+        retry_at = entry.get("publish_retry_at")
+        if retry_at and dt.datetime.fromisoformat(retry_at) > dt.datetime.now(
+            dt.timezone.utc
+        ):
+            return
         target = self.ensure_target(rid, entry)
         folder = self.root / "repos" / rid / "git" / "repository.git"
         if not folder.exists() and self.c.evict_completed_cache:
@@ -769,6 +792,8 @@ class Controller:
                 self.checked_target(entry)
                 entry["publish_pending"] = False
                 entry["published_at"] = utcnow()
+                entry.pop("publish_failures", None)
+                entry.pop("publish_retry_at", None)
                 self.save()
                 return
         target = self.checked_target(entry, disable_actions=True)
@@ -779,15 +804,34 @@ class Controller:
         # GitHub refuses deletion of its current default branch. Publish the new
         # default first, change the setting, then prune all captured branches/tags.
         if branch and f"refs/heads/{branch}" in manifest["refs"]:
-            self.destination_git.command(
-                "-C", folder, "push", url, f"+refs/heads/{branch}:refs/heads/{branch}"
-            )
+            if Storage.tree_bytes(folder) >= LARGE_GIT_PUSH_BYTES:
+                self.destination_git.push_branch_incremental(folder, url, branch)
+            else:
+                self.destination_git.command(
+                    "-C",
+                    folder,
+                    "push",
+                    url,
+                    f"+refs/heads/{branch}:refs/heads/{branch}",
+                )
             self.destination.call("PATCH", path, {"default_branch": branch})
         self.checked_target(entry)
         self.destination_git.push(folder, url, branch)
         self.checked_target(entry)
         entry["publish_pending"] = False
         entry["published_at"] = utcnow()
+        entry.pop("publish_failures", None)
+        entry.pop("publish_retry_at", None)
+        self.save()
+
+    def defer_publish(self, entry):
+        failures = int(entry.get("publish_failures", 0)) + 1
+        base = max(3600, self.c.destination_write_cooldown_seconds)
+        delay = min(24 * 3600, base * (2 ** min(failures - 1, 10)))
+        entry["publish_failures"] = failures
+        entry["publish_retry_at"] = (
+            dt.datetime.now(dt.timezone.utc) + dt.timedelta(seconds=delay)
+        ).isoformat()
         self.save()
 
     def hydrate(self, rid, entry, category):
@@ -887,7 +931,7 @@ class Controller:
         ):
             return
         root = self.root / "repos" / rid
-        if entry.get("git_snapshot") and not entry.get("git_retry"):
+        if entry.get("git_snapshot") or entry.get("git_retry"):
             for name in ("repository.git", "wiki.git", "code"):
                 shutil.rmtree(root / "git" / name, ignore_errors=True)
         if (
@@ -1081,6 +1125,7 @@ class Controller:
                     errors.append(
                         {"repo_id": rid, "stage": "publish", "error": message}
                     )
+                    self.defer_publish(entry)
                 try:
                     self.evict_cache(rid, entry)
                 except BackupError as exc:

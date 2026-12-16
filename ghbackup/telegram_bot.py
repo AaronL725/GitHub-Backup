@@ -6,7 +6,6 @@ import asyncio
 import contextlib
 import datetime as dt
 import fcntl
-import hashlib
 import json
 import logging
 from pathlib import Path
@@ -60,6 +59,14 @@ def command_args(kind):
     if kind not in JOBS:
         raise BackupError("Unsupported Telegram operation")
     return list(JOBS[kind])
+
+
+def incident_key(error, kind):
+    if error.get("repo_id"):
+        return "repo:" + str(error["repo_id"])
+    if error.get("stage"):
+        return "stage:" + str(error["stage"])
+    return "kind:" + str(kind)
 
 
 def keyboard(page=None, pages=None):
@@ -329,17 +336,7 @@ class Control:
                         }
                         incidents = {}
                         for error in errors:
-                            incident = [
-                                error.get("repo_id"),
-                                error.get("stage"),
-                                error.get("error"),
-                            ]
-                            if not error.get("stage"):
-                                incident.append(event["kind"])
-                            key = hashlib.sha256(
-                                json.dumps(incident).encode()
-                            ).hexdigest()
-                            incidents[key] = error
+                            incidents[incident_key(error, event["kind"])] = error
                         due = {
                             key: error
                             for key, error in incidents.items()

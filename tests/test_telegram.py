@@ -117,6 +117,50 @@ class TelegramAccessTests(unittest.TestCase):
             self.assertEqual(app.bot.send_message.await_count, 1)
             self.assertEqual(control.store.pending(), [])
 
+    def test_changing_errors_for_one_repository_do_not_repeat_alerts(self):
+        with tempfile.TemporaryDirectory() as t:
+            c = config(Path(t))
+            c.root.mkdir()
+            control = Control(c, "unused", 42)
+            control.store.emit(
+                "git",
+                {
+                    "errors": [
+                        {
+                            "repo_id": "1498876696",
+                            "stage": "git",
+                            "error": "OSError",
+                        }
+                    ]
+                },
+            )
+            control.store.emit(
+                "git",
+                {
+                    "errors": [
+                        {
+                            "repo_id": "1498876696",
+                            "stage": "publish",
+                            "error": "git failed (exit 1)",
+                        }
+                    ]
+                },
+            )
+            app = SimpleNamespace(bot=SimpleNamespace(send_message=AsyncMock()))
+
+            async def once():
+                task = asyncio.create_task(control.monitor(app))
+                await asyncio.sleep(0.03)
+                task.cancel()
+                try:
+                    await task
+                except asyncio.CancelledError:
+                    pass
+
+            asyncio.run(once())
+            self.assertEqual(app.bot.send_message.await_count, 1)
+            self.assertEqual(control.store.pending(), [])
+
     def test_both_numeric_identity_and_private_chat_required(self):
         def update(user, chat, kind):
             return SimpleNamespace(

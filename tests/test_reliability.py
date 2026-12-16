@@ -13,6 +13,43 @@ from ghbackup.telemetry import Store
 
 
 class ReliabilityTests(unittest.TestCase):
+    def test_large_branch_publish_resumes_in_commit_batches(self):
+        with tempfile.TemporaryDirectory() as t:
+            root = Path(t)
+            work, target = root / "work", root / "target.git"
+            git = Git()
+            git.command("init", "-b", "main", work)
+            git.command("-C", work, "config", "user.name", "Test")
+            git.command("-C", work, "config", "user.email", "test@example.invalid")
+            git.command("init", "--bare", target)
+            for index in range(5):
+                (work / "history.txt").write_text(str(index))
+                git.command("-C", work, "add", "history.txt")
+                git.command("-C", work, "commit", "-m", f"commit {index}")
+                if index == 2:
+                    git.push_branch_incremental(work, str(target), "main", 2)
+            git.push_branch_incremental(work, str(target), "main", 2)
+            self.assertEqual(
+                git.refs(target)["refs/heads/main"],
+                git.refs(work)["refs/heads/main"],
+            )
+
+    def test_lfs_inventory_reserves_space_before_any_download(self):
+        git = Git()
+        oid = "a" * 64
+        inventory = json.dumps({"files": [{"oid": oid, "size": 4096}]})
+        with tempfile.TemporaryDirectory() as t, patch.object(
+            git, "command", return_value=inventory
+        ) as command:
+            with self.assertRaisesRegex(BackupError, "budget"):
+                git.lfs(
+                    Path(t),
+                    ensure_space=lambda size: (_ for _ in ()).throw(
+                        BackupError("storage budget") if size == 4096 else None
+                    ),
+                )
+            self.assertNotIn("fetch", command.call_args.args)
+
     def test_metadata_rename_validates_old_paths_before_moving(self):
         with tempfile.TemporaryDirectory() as t:
             root = Path(t)

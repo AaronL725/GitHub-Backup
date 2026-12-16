@@ -246,6 +246,44 @@ class ControllerSafetyTests(unittest.TestCase):
         self.assertFalse(entry.get("git_local_capture", False))
         self.ctrl.begin("10", entry, "metadata")
 
+    def test_new_git_capture_requires_room_for_existing_cache(self):
+        entry = self.ctrl.state["repositories"]["10"]
+        cache = self.c.root / "repos/10/git/repository.git"
+        cache.mkdir(parents=True)
+        (cache / "pack").write_bytes(b"x" * 4096)
+        with patch("ghbackup.controller.Storage.fits", return_value=False) as fits:
+            with self.assertRaisesRegex(BackupError, "cannot safely hold"):
+                self.ctrl.begin("10", entry, "git")
+        self.assertGreater(fits.call_args.args[0], 0)
+        self.assertNotIn("pending", entry)
+
+    def test_incomplete_git_cache_is_released_after_durable_capture(self):
+        entry = self.ctrl.state["repositories"]["10"]
+        self.c.evict_completed_cache = True
+        entry["git_retry"] = True
+        cache = self.c.root / "repos/10/git/repository.git"
+        cache.mkdir(parents=True)
+        (cache / "partial").write_text("already archived elsewhere")
+        self.ctrl.evict_cache("10", entry)
+        self.assertFalse(cache.exists())
+
+    def test_failed_publish_backs_off_before_hydrating_again(self):
+        entry = self.ctrl.state["repositories"]["10"]
+        entry.update(publish_pending=True, git_snapshot="complete-capture")
+        self.ctrl.defer_publish(entry)
+        self.assertEqual(entry["publish_failures"], 1)
+        self.assertTrue(entry["publish_retry_at"])
+        with patch.object(self.ctrl, "ensure_target") as target:
+            self.ctrl.publish("10", entry)
+        target.assert_not_called()
+        entry["publish_retry_at"] = "2000-01-01T00:00:00+00:00"
+        with patch.object(
+            self.ctrl, "ensure_target", side_effect=BackupError("stop test")
+        ) as target:
+            with self.assertRaisesRegex(BackupError, "stop test"):
+                self.ctrl.publish("10", entry)
+        target.assert_called_once()
+
     def test_ready_capture_is_pinned_locally_when_drive_fails(self):
         entry = self.ctrl.state["repositories"]["10"]
         self.ctrl.begin("10", entry, "git")
