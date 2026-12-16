@@ -62,6 +62,37 @@ class ReliabilityTests(unittest.TestCase):
                 git.refs(work)["refs/heads/main"],
             )
 
+    def test_large_branch_publish_never_rewinds_after_ambiguous_success(self):
+        class AcceptedThenLost(Git):
+            ambiguous = True
+
+            def command(self, *args, **kwargs):
+                if "push" in args:
+                    if not self.ambiguous:
+                        raise AssertionError("accepted push was retried")
+                    result = super().command(*args, **kwargs)
+                    self.ambiguous = False
+                    raise BackupError("connection lost")
+                return super().command(*args, **kwargs)
+
+        with tempfile.TemporaryDirectory() as t:
+            root = Path(t)
+            work, target = root / "work", root / "target.git"
+            git = AcceptedThenLost()
+            git.command("init", "-b", "main", work)
+            git.command("-C", work, "config", "user.name", "Test")
+            git.command("-C", work, "config", "user.email", "test@example.invalid")
+            git.command("init", "--bare", target)
+            for index in range(4):
+                (work / "history.txt").write_text(str(index))
+                git.command("-C", work, "add", "history.txt")
+                git.command("-C", work, "commit", "-m", f"commit {index}")
+            git.push_branch_incremental(work, str(target), "main", 4)
+            self.assertEqual(
+                git.refs(target)["refs/heads/main"],
+                git.refs(work)["refs/heads/main"],
+            )
+
     def test_lfs_inventory_reserves_space_before_any_download(self):
         git = Git()
         oid = "a" * 64

@@ -220,18 +220,33 @@ class Git:
         if remote in commits:
             commits = commits[commits.index(remote) + 1 :]
 
-        def push(batch):
+        def push(batch, previous):
             tip = batch[-1]
             try:
                 self.command("-C", folder, "push", "--force", url, f"{tip}:{ref}")
-            except BackupError:
+                return tip
+            except BackupError as exc:
+                try:
+                    current = self.remote_refs(url).get(ref)
+                except BackupError:
+                    raise exc from None
+                if current == tip:
+                    return tip
+                if current in batch:
+                    remaining = batch[batch.index(current) + 1 :]
+                    if not remaining:
+                        return current
+                    return push(remaining, current)
+                if current != previous:
+                    raise exc from None
                 if len(batch) == 1:
-                    raise
+                    raise exc from None
                 middle = len(batch) // 2
-                push(batch[:middle])
-                push(batch[middle:])
+                reached = push(batch[:middle], previous)
+                return push(batch[middle:], reached)
 
+        checkpoint = remote
         for index in range(0, len(commits), batch_size):
-            push(commits[index : index + batch_size])
+            checkpoint = push(commits[index : index + batch_size], checkpoint)
         if self.remote_refs(url).get(ref) != expected:
             raise BackupError("Destination branch did not reach captured ref")

@@ -152,8 +152,8 @@ class TelegramAccessTests(unittest.TestCase):
                     "errors": [
                         {
                             "repo_id": "1498876696",
-                            "stage": "publish",
-                            "error": "git failed (exit 1)",
+                            "stage": "git",
+                            "error": "different wording for the same fault",
                         }
                     ]
                 },
@@ -172,6 +172,51 @@ class TelegramAccessTests(unittest.TestCase):
             asyncio.run(once())
             self.assertEqual(app.bot.send_message.await_count, 1)
             self.assertEqual(control.store.pending(), [])
+
+    def test_new_stage_for_same_repository_is_not_suppressed(self):
+        with tempfile.TemporaryDirectory() as t:
+            c = config(Path(t))
+            c.root.mkdir()
+            control = Control(c, "unused", 42)
+            for stage, error in (
+                ("git", "collection failed"),
+                ("publish", "mirror failed"),
+            ):
+                control.store.emit(
+                    "git",
+                    {
+                        "errors": [
+                            {
+                                "repo_id": "1498876696",
+                                "stage": stage,
+                                "error": error,
+                            }
+                        ]
+                    },
+                )
+            app = SimpleNamespace(bot=SimpleNamespace(send_message=AsyncMock()))
+            self.monitor_once(control, app)
+            self.assertEqual(app.bot.send_message.await_count, 2)
+            self.assertEqual(control.store.pending(), [])
+
+    def test_multiple_new_stages_are_combined_in_one_alert(self):
+        with tempfile.TemporaryDirectory() as t:
+            c = config(Path(t))
+            c.root.mkdir()
+            control = Control(c, "unused", 42)
+            control.store.emit(
+                "git",
+                {
+                    "errors": [
+                        {"repo_id": "10", "stage": "git", "error": "collection"},
+                        {"repo_id": "10", "stage": "publish", "error": "mirror"},
+                    ]
+                },
+            )
+            app = SimpleNamespace(bot=SimpleNamespace(send_message=AsyncMock()))
+            self.monitor_once(control, app)
+            self.assertEqual(app.bot.send_message.await_count, 1)
+            self.assertEqual(len(control.store.get("incident_alerts")), 2)
 
     def test_new_failure_after_recovery_is_not_suppressed_by_old_alert(self):
         with tempfile.TemporaryDirectory() as t:

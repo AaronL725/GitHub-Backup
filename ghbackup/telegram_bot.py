@@ -62,10 +62,13 @@ def command_args(kind):
 
 
 def incident_key(error, kind):
-    if error.get("repo_id"):
-        return "repo:" + str(error["repo_id"])
-    if error.get("stage"):
-        return "stage:" + str(error["stage"])
+    repo, stage = error.get("repo_id"), error.get("stage")
+    if repo and stage:
+        return f"repo:{repo}:stage:{stage}"
+    if repo:
+        return f"repo:{repo}:kind:{kind}"
+    if stage:
+        return "stage:" + str(stage)
     return "kind:" + str(kind)
 
 
