@@ -7,10 +7,9 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Check format, vet and race tests
+        run: docker build --target test .
       - name: Build production image
-        run: docker compose build
-      - name: Run isolated tests without production credentials
-        run: >-
-          docker run --rm --entrypoint python
-          -v "$PWD/tests:/app/tests:ro"
-          github-backup:local -m unittest discover -s tests -v
+        run: docker compose build scheduler
+      - name: Check runtime tools
+        run: docker run --rm --entrypoint sh github-backup:local -ec 'git --version && git lfs version && rclone version'
