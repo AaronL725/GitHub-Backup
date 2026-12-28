@@ -207,7 +207,7 @@ func TestExportCompatibility(t *testing.T) {
 	root := c.cfg.DataDir
 	repo := object{"name": "test", "full_name": "alice/test", "has_discussions": true}
 	for _, full := range []bool{true, false} {
-		requireOK(t, c.Export(t.Context(), repo, root, full))
+		requireOK(t, c.Export(t.Context(), repo, root, full, nil))
 		_, err := ValidateMetadata(root)
 		requireOK(t, err)
 		requireOK(t, VerifyChecksums(root))
@@ -338,7 +338,7 @@ func TestLegacyReleaseReplacement(t *testing.T) {
 	_, err := ValidateMetadata(root)
 	requireOK(t, err)
 	requireOK(t, VerifyChecksums(root))
-	syncRelease := func() error { return c.releases(t.Context(), "/repos/alice/sample", dir) }
+	syncRelease := func() error { return c.releases(t.Context(), "/repos/alice/sample", dir, nil) }
 	requireOK(t, syncRelease())
 	if downloads != 0 {
 		t.Fatal("downloaded unchanged legacy release")

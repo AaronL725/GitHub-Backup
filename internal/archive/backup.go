@@ -224,10 +224,20 @@ func (a *Archive) Backup(ctx context.Context, rid, category string, complete boo
 		}
 		current := a.remote + folder + "/" + m.Prefix + prefix
 		history := a.remote + folder + "/历史/" + stamp + "/" + m.Prefix + prefix
-		if err = a.run(ctx, nil, "sync", dir, current, "--checksum", "--no-update-modtime", "--backup-dir", history, "--create-empty-src-dirs"); err != nil {
+		op := "sync"
+		// Release binaries already verified on Drive are absent from the local cache.
+		if category == "metadata" && complete {
+			op = "copy"
+		}
+		if err = a.run(ctx, nil, op, dir, current, "--checksum", "--no-update-modtime", "--backup-dir", history, "--create-empty-src-dirs"); err != nil {
 			return "", err
 		}
 		if err = a.run(ctx, nil, "check", dir, current, "--one-way", "--checksum"); err != nil {
+			return "", err
+		}
+	}
+	if category == "metadata" && complete {
+		if err = a.addRemoteReleases(ctx, source, a.remote+folder+"/元数据", &m); err != nil {
 			return "", err
 		}
 	}

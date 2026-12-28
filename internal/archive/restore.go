@@ -2,6 +2,8 @@ package archive
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"math"
 	"os"
@@ -12,6 +14,28 @@ import (
 )
 
 func (a *Archive) Restore(ctx context.Context, rid, target, snapshot, category string, includeCode bool) (string, error) {
+	return a.restore(ctx, rid, target, snapshot, category, includeCode, materialize)
+}
+
+type releaseMode int
+
+const (
+	materialize releaseMode = iota
+	cacheOnly
+	readBack
+)
+
+// RestoreMetadata builds the controller's cache. Verification streams every release from Drive.
+func (a *Archive) RestoreMetadata(ctx context.Context, rid, target, snapshot string, check bool) error {
+	mode := cacheOnly
+	if check {
+		mode = readBack
+	}
+	_, err := a.restore(ctx, rid, target, snapshot, "metadata", false, mode)
+	return err
+}
+
+func (a *Archive) restore(ctx context.Context, rid, target, snapshot, category string, includeCode bool, mode releaseMode) (string, error) {
 	if _, err := os.Lstat(target); err == nil {
 		return "", errors.New("restore target already exists")
 	} else if !os.IsNotExist(err) {
@@ -36,7 +60,7 @@ func (a *Archive) Restore(ctx context.Context, rid, target, snapshot, category s
 	}
 	ids := make([]string, 0, len(points))
 	for _, p := range points {
-		if err = a.restorePoint(ctx, folder, target, p, includeCode); err != nil {
+		if err = a.restorePoint(ctx, folder, target, p, includeCode, mode); err != nil {
 			os.RemoveAll(target)
 			return "", err
 		}
@@ -82,7 +106,7 @@ type version struct {
 	Hashes struct{ MD5 string }
 }
 
-func (a *Archive) restorePoint(ctx context.Context, folder, target string, p point, includeCode bool) error {
+func (a *Archive) restorePoint(ctx context.Context, folder, target string, p point, includeCode bool, mode releaseMode) error {
 	tmp, err := os.MkdirTemp(target, ".plain-")
 	if err != nil {
 		return err
@@ -103,6 +127,21 @@ func (a *Archive) restorePoint(ctx context.Context, folder, target string, p poi
 	size, err := m.validate(includeCode)
 	if err != nil {
 		return err
+	}
+	assets := map[string]fileInfo{}
+	if mode != materialize {
+		for key, info := range m.Files {
+			rel := strings.TrimPrefix(info.Original, "metadata/")
+			if !core.ReleasePath(rel) {
+				continue
+			}
+			if key != "元数据/"+rel {
+				return errInvalid
+			}
+			assets[rel] = info
+			size -= info.Size
+			delete(m.Files, key)
+		}
 	}
 	if err = core.EnsureSpace(a.c, size, true); err != nil {
 		return err
@@ -182,6 +221,31 @@ func (a *Archive) restorePoint(ctx context.Context, folder, target string, p poi
 		}
 		if err = os.Rename(file, out); err != nil {
 			return err
+		}
+	}
+	if mode != materialize {
+		var sums map[string]string
+		if err = core.ReadJSON(filepath.Join(repo, "metadata/checksums.json"), &sums); err != nil {
+			return err
+		}
+		for rel, sha := range sums {
+			if core.ReleasePath(rel) && (len(sha) != 64 || assets[rel].SHA != sha) {
+				return errors.New("release missing from snapshot")
+			}
+		}
+		for rel, info := range assets {
+			if sums[rel] != info.SHA {
+				return errors.New("release missing from metadata checksums")
+			}
+			if mode == readBack {
+				h := sha256.New()
+				if err = a.run(ctx, h, "cat", root+"元数据/"+rel, "--retries=1"); err != nil {
+					return err
+				}
+				if hex.EncodeToString(h.Sum(nil)) != info.SHA {
+					return errors.New("release readback checksum mismatch")
+				}
+			}
 		}
 	}
 	if err = os.Rename(filepath.Join(control, "source.json"), filepath.Join(repo, "source.json")); err != nil {

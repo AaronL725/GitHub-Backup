@@ -137,7 +137,9 @@ func (b *controller) hydrate(ctx context.Context, rid string, r *repo, category 
 	dir := b.dir(rid, category)
 	from := filepath.Join(target, "repos", rid, category)
 	err = b.unavailable
-	if err == nil {
+	if err == nil && category == "metadata" {
+		err = b.drive.RestoreMetadata(ctx, rid, target, point, false)
+	} else if err == nil {
 		_, err = b.drive.Restore(ctx, rid, target, point, category, false)
 	}
 	if err == nil {
@@ -243,7 +245,7 @@ func (b *controller) metadata(ctx context.Context, rid string, r *repo, full boo
 		return err
 	}
 	if exists(filepath.Join(dir, "checksums.json")) {
-		if err := github.VerifyChecksums(dir); err != nil {
+		if err := github.VerifyCache(dir); err != nil {
 			return err
 		}
 		temp := base + "-building"
@@ -265,7 +267,11 @@ func (b *controller) metadata(ctx context.Context, rid string, r *repo, full boo
 	if err := b.begin(rid, r, "metadata", full); err != nil {
 		return err
 	}
-	if err := b.source.Export(ctx, r.Source, dir, full); err != nil {
+	var sink github.ReleaseSink
+	if b.unavailable == nil && !r.Queued && b.c.EvictCompletedCache {
+		sink = b.drive.ReleaseSink(rid, str(r.Source, "name"))
+	}
+	if err := b.source.Export(ctx, r.Source, dir, full, sink); err != nil {
 		return fmt.Errorf("export: %w", err)
 	}
 	if err := core.WriteJSON(filepath.Join(dir, "coverage.json"), object{"collected_at": core.Now(), "full_refresh": full, "mode": "archive; old deleted items retained", "unsupported": Exclusions}); err != nil {

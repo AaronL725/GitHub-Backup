@@ -21,7 +21,7 @@ type exporter struct {
 	now                 time.Time
 }
 
-func (c *Client) Export(ctx context.Context, repo object, root string, full bool) error {
+func (c *Client) Export(ctx context.Context, repo object, root string, full bool, sink ReleaseSink) error {
 	fullName := asString(repo["full_name"])
 	owner, name, _ := strings.Cut(fullName, "/")
 	if !valid(owner) || !valid(name) || name != repo["name"] || !strings.EqualFold(owner, c.cfg.SourceOwner) || c.writable {
@@ -76,7 +76,7 @@ func (c *Client) Export(ctx context.Context, repo object, root string, full bool
 	if _, err := ValidateMetadata(output); err != nil {
 		return err
 	}
-	return c.releases(ctx, ex.base, filepath.Join(root, "releases"))
+	return c.releases(ctx, ex.base, filepath.Join(root, "releases"), sink)
 }
 func prepare(output, name string) error {
 	if err := os.MkdirAll(output, 0700); err != nil {

@@ -173,3 +173,24 @@ func TestMissingQueueOnlyBlocksAffectedRepo(t *testing.T) {
 		t.Fatal("queue isolation failed")
 	}
 }
+
+func TestInterruptedMetadataDoesNotQueueBaseline(t *testing.T) {
+	b, r := fixture(t)
+	b.c.EvictCompletedCache = true
+	r.MetaSnapshot = "old"
+	b.unavailable = errors.New("offline")
+	dir := b.dir("42", "metadata")
+	path := filepath.Join(dir, "file")
+	must(t, core.WriteFile(path, []byte("old")))
+	_, err := github.ValidateMetadata(dir)
+	must(t, err)
+	must(t, linkTree(dir, b.dir("42", ".metadata-baseline")))
+	must(t, b.begin("42", r, "metadata", true))
+	must(t, core.WriteFile(path, []byte("new")))
+	must(t, b.flush(t.Context(), "42", r))
+	got, err := os.ReadFile(path)
+	must(t, err)
+	if string(got) != "old" || r.Pending != nil || r.Queued || r.MetaSnapshot != "old" || !r.MetaForce {
+		t.Fatal("incomplete metadata replaced the baseline or entered the upload queue")
+	}
+}

@@ -15,7 +15,10 @@ import (
 	"github.com/AaronL725/GitHub-Backup/internal/core"
 )
 
-func (c *Client) releases(ctx context.Context, base, root string) error {
+// An empty local path probes Drive. A nonempty path uploads and verifies one file.
+type ReleaseSink func(ctx context.Context, rel, local, digest string, size int64) (bool, error)
+
+func (c *Client) releases(ctx context.Context, base, root string, sink ReleaseSink) error {
 	// The controller verified this inventory under the backup lock before linking the baseline.
 	var verified map[string]string
 	if err := core.ReadJSON(filepath.Join(filepath.Dir(root), "checksums.json"), &verified); err != nil && !os.IsNotExist(err) {
@@ -42,7 +45,15 @@ func (c *Client) releases(ctx context.Context, base, root string) error {
 					}
 					name := strconv.FormatInt(aid, 10)
 					rel := filepath.Join(dir, name+".bin")
-					if err := c.asset(ctx, api+base+"/releases/assets/"+name, filepath.Join(root, rel), a, verified[filepath.Join("releases", rel)]); err != nil {
+					key := filepath.Join("releases", rel)
+					addr := api + base + "/releases/assets/" + name
+					path := filepath.Join(root, rel)
+					if sink != nil {
+						err = c.storeRelease(ctx, sink, key, addr, path, a, verified[key])
+					} else {
+						err = c.asset(ctx, addr, path, a, verified[key])
+					}
+					if err != nil {
 						return err
 					}
 					assets = append(assets, object{"release_id": id, "asset_id": aid, "original_name": a["name"], "path": rel})
@@ -60,6 +71,56 @@ func (c *Client) releases(ctx context.Context, base, root string) error {
 	}
 	return core.WriteJSON(filepath.Join(root, "inventory.json"), object{"release_ids": ids, "assets": assets})
 }
+func (c *Client) storeRelease(ctx context.Context, sink ReleaseSink, rel, addr, path string, a object, verified string) error {
+	size, err := strconv.ParseInt(fmt.Sprint(a["size"]), 10, 64)
+	if err != nil || size < 0 {
+		return errors.New("invalid release asset size")
+	}
+	digest := strings.TrimPrefix(asString(a["digest"]), "sha256:")
+	info := strings.TrimSuffix(path, ".bin") + ".json"
+	identity := object{"id": a["id"], "name": a["name"], "size": size, "updated_at": a["updated_at"], "digest": a["digest"]}
+	if digest == "" && verified != "" {
+		var prev struct {
+			Identity object
+			SHA256   string
+		}
+		if err = core.ReadJSON(info, &prev); err != nil {
+			return err
+		}
+		if prev.SHA256 == verified && fmt.Sprint(prev.Identity["id"]) == fmt.Sprint(a["id"]) && prev.Identity["updated_at"] == a["updated_at"] && prev.Identity["name"] == a["name"] && fmt.Sprint(prev.Identity["size"]) == fmt.Sprint(size) {
+			digest = verified
+		}
+	}
+	ok, err := sink(ctx, rel, "", digest, size)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		if err = c.asset(ctx, addr, path, a, verified); err != nil {
+			return err
+		}
+		var saved struct{ SHA256 string }
+		if err = core.ReadJSON(info, &saved); err != nil {
+			return err
+		}
+		digest = saved.SHA256
+		ok, err = sink(ctx, rel, path, digest, size)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return errors.New("unverified release upload")
+		}
+	}
+	if err = core.WriteJSON(info, object{"identity": identity, "sha256": digest}); err != nil {
+		return err
+	}
+	if err = os.Remove(path); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	return nil
+}
+
 func (c *Client) asset(ctx context.Context, addr, path string, a object, verifiedSum string) error {
 	info := strings.TrimSuffix(path, ".bin") + ".json"
 	size, err := strconv.ParseInt(fmt.Sprint(a["size"]), 10, 64)

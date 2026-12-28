@@ -24,7 +24,7 @@ func verifyCategory(ctx context.Context, c core.Config, dir, category string) er
 		}
 		return (git{c: c}).verify(ctx, dir, m)
 	case "metadata":
-		return github.VerifyChecksums(dir)
+		return github.VerifyCache(dir)
 	default:
 		return errors.New("invalid capture category")
 	}
@@ -84,6 +84,11 @@ func Restore(ctx context.Context, c core.Config, rid, target, snapshot, kind str
 			kind = "git"
 		} else if meta && !git {
 			kind = "metadata"
+		}
+	}
+	if kind != "git" {
+		if err = github.VerifyChecksums(filepath.Join(path, "repos", rid, "metadata")); err != nil {
+			return "", err
 		}
 	}
 	if err = verifyTree(ctx, c, path, rid, kind, true); err != nil {
@@ -172,7 +177,14 @@ func check(ctx context.Context, c core.Config, r *Report) error {
 			}
 		}
 		target := filepath.Join(tmp, category)
-		if _, err = b.drive.Restore(ctx, r.ID, target, snapshot, category, false); errors.Is(err, core.ErrSpace) && c.EvictCompletedCache {
+		restore := func() error {
+			if category == "metadata" {
+				return b.drive.RestoreMetadata(ctx, r.ID, target, snapshot, true)
+			}
+			_, err := b.drive.Restore(ctx, r.ID, target, snapshot, category, false)
+			return err
+		}
+		if err = restore(); errors.Is(err, core.ErrSpace) && c.EvictCompletedCache {
 			disk, e := core.Usage(c.DataDir)
 			if e != nil {
 				return e
@@ -180,7 +192,7 @@ func check(ctx context.Context, c core.Config, r *Report) error {
 			if e = b.space(disk.Total*3/4, ""); e != nil {
 				return e
 			}
-			_, err = b.drive.Restore(ctx, r.ID, target, snapshot, category, false)
+			err = restore()
 		}
 		if err != nil {
 			return fmt.Errorf("restore %s: %w", category, err)

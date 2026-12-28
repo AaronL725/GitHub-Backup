@@ -12,6 +12,7 @@ import (
 
 	"github.com/AaronL725/GitHub-Backup/internal/archive"
 	"github.com/AaronL725/GitHub-Backup/internal/core"
+	"github.com/AaronL725/GitHub-Backup/internal/github"
 )
 
 // Git may rewrite refs and config in place. Only immutable object files and
@@ -136,6 +137,18 @@ func (r *repo) commit(point string) {
 }
 func (b *controller) flush(ctx context.Context, rid string, r *repo) error {
 	p := r.Pending
+	// Roll back an interrupted refresh before a Git tick can re-upload the entire baseline.
+	if p.Category == "metadata" && !p.Ready && b.c.EvictCompletedCache && !r.Queued && !r.MetaLocal && r.MetaSnapshot != "" && exists(b.dir(rid, ".metadata-baseline")) && !exists(b.dir(rid, "metadata-transaction.json")) {
+		if err := github.VerifyCache(b.dir(rid, ".metadata-baseline")); err != nil {
+			return err
+		}
+		if err := b.recoverBaseline(rid); err != nil {
+			return err
+		}
+		r.Pending = nil
+		r.MetaForce = true
+		return b.save()
+	}
 	if err := os.MkdirAll(b.dir(rid, p.Category), 0700); err != nil {
 		return err
 	}

@@ -52,13 +52,39 @@ func verify(root string, sums map[string]string) error {
 	}
 	return nil
 }
-func VerifyChecksums(root string) error {
+func VerifyChecksums(root string) error { return checkInventory(root, false) }
+
+func VerifyCache(root string) error { return checkInventory(root, true) }
+
+func checkInventory(root string, cache bool) error {
 	if err := checkPath(root, "checksums.json"); err != nil {
 		return err
 	}
 	var sums map[string]string
 	if err := core.ReadJSON(filepath.Join(root, "checksums.json"), &sums); err != nil {
 		return err
+	}
+	if cache {
+		for rel, sha := range sums {
+			if !core.ReleasePath(rel) {
+				continue
+			}
+			if err := checkPath(root, rel); !os.IsNotExist(err) {
+				continue
+			}
+			info := strings.TrimSuffix(rel, ".bin") + ".json"
+			if err := checkPath(root, info); err != nil {
+				return err
+			}
+			var saved struct{ SHA256 string }
+			if err := core.ReadJSON(filepath.Join(root, info), &saved); err != nil {
+				return err
+			}
+			if len(sha) != 64 || sha != saved.SHA256 || sums[info] == "" {
+				return errors.New("invalid release cache reference")
+			}
+			delete(sums, rel)
+		}
 	}
 	return verify(root, sums)
 }
@@ -108,6 +134,20 @@ func ValidateMetadata(root string) (map[string]string, error) {
 	})
 	if err != nil {
 		return nil, err
+	}
+	for rel := range sums {
+		bin := strings.TrimSuffix(rel, ".json") + ".bin"
+		if !strings.HasSuffix(rel, ".json") || !core.ReleasePath(bin) {
+			continue
+		}
+		var saved struct{ SHA256 string }
+		if err := core.ReadJSON(filepath.Join(root, rel), &saved); err != nil {
+			return nil, err
+		}
+		if len(saved.SHA256) != 64 || sums[bin] != "" && sums[bin] != saved.SHA256 {
+			return nil, errors.New("release checksum mismatch")
+		}
+		sums[bin] = saved.SHA256
 	}
 	return sums, core.WriteJSON(filepath.Join(root, "checksums.json"), sums)
 }
