@@ -33,7 +33,7 @@ func (m *manifest) export(ctx context.Context, c core.Config, repo, branch, out 
 		defer cancel()
 	}
 	ref := "refs/heads/" + branch
-	if err := core.Command(ctx, "git", "-C", repo, "show-ref", "--verify", "--quiet", ref).Run(); err != nil {
+	if err := core.GitCommand(ctx, "-C", repo, "show-ref", "--verify", "--quiet", ref).Run(); err != nil {
 		if e, ok := err.(*exec.ExitError); ok && e.ExitCode() == 1 {
 			*m.Code = true
 			return nil
@@ -54,12 +54,12 @@ func (m *manifest) export(ctx context.Context, c core.Config, repo, branch, out 
 }
 
 func (m *manifest) exportTree(ctx context.Context, c core.Config, repo, ref, out string) error {
-	listing := core.Command(ctx, "git", "-C", repo, "ls-tree", "-rlz", "--full-tree", ref)
+	listing := core.GitCommand(ctx, "-C", repo, "ls-tree", "-rlz", "--full-tree", ref)
 	tree, err := listing.StdoutPipe()
 	if err != nil {
 		return err
 	}
-	blobs := core.Command(ctx, "git", "-C", repo, "cat-file", "--batch")
+	blobs := core.GitCommand(ctx, "-C", repo, "cat-file", "--batch")
 	request, err := blobs.StdinPipe()
 	if err != nil {
 		return err

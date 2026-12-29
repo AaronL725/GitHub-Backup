@@ -82,8 +82,7 @@ func (g git) run(ctx context.Context, args ...string) (string, error) {
 	}
 	ctx, cancel := context.WithTimeout(ctx, time.Duration(g.c.CommandTimeoutSeconds)*time.Second)
 	defer cancel()
-	flags := []string{"-c", "gc.auto=0", "-c", "maintenance.auto=false", "-c", "core.hooksPath=/dev/null", "-c", "pack.threads=1", "-c", "pack.windowMemory=48m", "-c", "pack.deltaCacheSize=24m", "-c", "lfs.concurrenttransfers=2", "-c", "http.lowSpeedLimit=64", "-c", "http.lowSpeedTime=90"}
-	cmd := core.Command(ctx, "git", append(flags, args...)...)
+	cmd := core.GitCommand(ctx, args...)
 	if g.token != "" {
 		self, err := os.Executable()
 		if err != nil {

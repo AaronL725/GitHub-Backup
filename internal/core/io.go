@@ -90,6 +90,17 @@ func SHA256(path string) (string, error) {
 	}
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
+func GitCommand(ctx context.Context, args ...string) *exec.Cmd {
+	flags := []string{
+		"-c", "gc.auto=0", "-c", "maintenance.auto=false", "-c", "core.hooksPath=/dev/null",
+		"-c", "core.packedGitWindowSize=8m", "-c", "core.packedGitLimit=32m",
+		"-c", "core.deltaBaseCacheLimit=16m", "-c", "core.bigFileThreshold=16m",
+		"-c", "pack.threads=1", "-c", "pack.windowMemory=48m", "-c", "pack.deltaCacheSize=24m",
+		"-c", "lfs.concurrenttransfers=2", "-c", "http.lowSpeedLimit=64", "-c", "http.lowSpeedTime=90",
+	}
+	return Command(ctx, "git", append(flags, args...)...)
+}
+
 func Command(ctx context.Context, name string, args ...string) *exec.Cmd {
 	cmd := exec.CommandContext(ctx, name, args...)
 	for _, kv := range os.Environ() {
