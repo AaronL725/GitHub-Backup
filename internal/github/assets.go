@@ -18,6 +18,47 @@ import (
 // An empty local path probes Drive. A nonempty path uploads and verifies one file.
 type ReleaseSink func(ctx context.Context, rel, local, digest string, size int64) (bool, error)
 
+func CompactReleaseCache(ctx context.Context, root string, sink ReleaseSink) error {
+	var sums map[string]string
+	if err := core.ReadJSON(filepath.Join(root, "checksums.json"), &sums); err != nil {
+		return err
+	}
+	for rel, digest := range sums {
+		if !core.ReleasePath(rel) {
+			continue
+		}
+		sidecar := strings.TrimSuffix(rel, ".bin") + ".json"
+		if sums[sidecar] == "" {
+			continue
+		}
+		path := filepath.Join(root, rel)
+		file, err := os.Lstat(path)
+		if os.IsNotExist(err) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		var saved struct{ SHA256 string }
+		if err = core.ReadJSON(filepath.Join(root, sidecar), &saved); err != nil {
+			return err
+		}
+		if saved.SHA256 != digest {
+			return errors.New("release checksum mismatch")
+		}
+		matched, err := sink(ctx, rel, "", digest, file.Size())
+		if err != nil {
+			return err
+		}
+		if matched {
+			if err = os.Remove(path); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 func (c *Client) releases(ctx context.Context, base, root string, sink ReleaseSink) error {
 	// The controller verified this inventory under the backup lock before linking the baseline.
 	var verified map[string]string

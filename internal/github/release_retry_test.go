@@ -69,3 +69,34 @@ func TestReleaseRetryExportAndRestore(t *testing.T) {
 	requireOK(t, err)
 	requireOK(t, VerifyChecksums(filepath.Join(target, "repos/42/metadata")))
 }
+
+func TestCompactReleaseCacheBeforeRollbackLinks(t *testing.T) {
+	root := t.TempDir()
+	for _, name := range []string{"1", "2", "3"} {
+		base := filepath.Join(root, "releases/1", name)
+		requireOK(t, core.WriteFile(base+".bin", []byte("data")))
+		digest, err := core.SHA256(base + ".bin")
+		requireOK(t, err)
+		requireOK(t, core.WriteJSON(base+".json", object{"sha256": digest}))
+	}
+	sums, err := ValidateMetadata(root)
+	requireOK(t, err)
+	requireOK(t, VerifyCache(root))
+	remote := map[string]string{"releases/1/1.bin": sums["releases/1/1.bin"], "releases/1/2.bin": "corrupt"}
+	probe := func(ctx context.Context, rel, local, digest string, size int64) (bool, error) {
+		if local != "" || size != 4 || digest != sums[rel] {
+			t.Fatal("invalid probe")
+		}
+		return remote[rel] == digest, nil
+	}
+	for range 2 {
+		requireOK(t, CompactReleaseCache(t.Context(), root, probe))
+		requireOK(t, VerifyCache(root))
+	}
+	for _, name := range []string{"1", "2", "3"} {
+		_, err = os.Stat(filepath.Join(root, "releases/1", name+".bin"))
+		if name == "1" && !os.IsNotExist(err) || name != "1" && err != nil {
+			t.Fatalf("unexpected state for %s: %v", name, err)
+		}
+	}
+}

@@ -244,9 +244,18 @@ func (b *controller) metadata(ctx context.Context, rid string, r *repo, full boo
 	if err := github.RecoverRename(dir); err != nil {
 		return err
 	}
+	var sink github.ReleaseSink
+	if b.unavailable == nil && !r.Queued && b.c.EvictCompletedCache {
+		sink = b.drive.ReleaseSink(rid, str(r.Source, "name"))
+	}
 	if exists(filepath.Join(dir, "checksums.json")) {
 		if err := github.VerifyCache(dir); err != nil {
 			return err
+		}
+		if sink != nil && !r.MetaLocal && r.MetaSnapshot != "" {
+			if err := github.CompactReleaseCache(ctx, dir, sink); err != nil {
+				return fmt.Errorf("compact releases: %w", err)
+			}
 		}
 		temp := base + "-building"
 		if err := os.RemoveAll(temp); err != nil {
@@ -266,10 +275,6 @@ func (b *controller) metadata(ctx context.Context, rid string, r *repo, full boo
 	}
 	if err := b.begin(rid, r, "metadata", full); err != nil {
 		return err
-	}
-	var sink github.ReleaseSink
-	if b.unavailable == nil && !r.Queued && b.c.EvictCompletedCache {
-		sink = b.drive.ReleaseSink(rid, str(r.Source, "name"))
 	}
 	if err := b.source.Export(ctx, r.Source, dir, full, sink); err != nil {
 		return fmt.Errorf("export: %w", err)
