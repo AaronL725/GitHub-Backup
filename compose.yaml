@@ -25,6 +25,11 @@ x-common: &common
         create_host_path: false
   environment:
     TZ: Asia/Shanghai
+    GOMAXPROCS: "2"
+    GOMEMLIMIT: 128MiB
+  pids_limit: 128
+  cpus: 1.0
+  mem_limit: 768m
   stop_grace_period: 2m
   logging:
     driver: local
@@ -36,10 +41,15 @@ services:
     <<: *common
     command: [scheduler]
     healthcheck:
-      test: [CMD, python, -c, "import os,time; assert time.time()-os.stat('/var/lib/ghbackup/scheduler-health.json').st_mtime<120"]
+      test: [CMD, ghbackup, health, --service, scheduler]
       interval: 30s
       timeout: 5s
       start_period: 60s
   bot:
     <<: *common
     command: [telegram]
+    healthcheck:
+      test: [CMD, ghbackup, health, --service, bot]
+      interval: 30s
+      timeout: 5s
+      start_period: 60s
