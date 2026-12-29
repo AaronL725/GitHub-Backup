@@ -32,7 +32,7 @@ UNIT
 systemctl daemon-reload
 systemctl enable --now "$unit"
 mountpoint -q storage
-[[ $(losetup -n -O BACK-FILE "$(findmnt -n -o SOURCE -T storage)") == "$PWD/storage.img" ]]
+bash scripts/storage-io.sh storage
 exec 9>storage/.setup.lock
 flock -n 9
 if [[ -d data ]]; then
@@ -72,6 +72,7 @@ RequiresMountsFor=$PWD/storage
 Type=oneshot
 RemainAfterExit=yes
 WorkingDirectory=$PWD
+ExecStartPre=/bin/bash $PWD/scripts/storage-io.sh $PWD/storage
 ExecStart=/usr/bin/docker compose up -d --no-build
 ExecStop=/usr/bin/docker compose stop
 TimeoutStartSec=180
