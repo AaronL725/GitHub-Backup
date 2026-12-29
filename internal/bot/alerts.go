@@ -84,11 +84,15 @@ func problems(list []issue, alert bool) string {
 	return title
 }
 
+func spaceFailure(problem issue) bool {
+	return strings.Contains(problem.Error, core.ErrSpace.Error()) || strings.Contains(problem.Error, "no space left on device")
+}
+
 func (v view) issues() []issue {
 	list := make([]issue, 0, len(v.problems))
 	space := v.low
 	for _, problem := range v.problems {
-		if strings.Contains(problem.Error, core.ErrSpace.Error()) || strings.Contains(problem.Error, "no space left on device") {
+		if spaceFailure(problem) {
 			space = true
 			continue
 		}
@@ -143,7 +147,13 @@ func (v view) changes(old map[string]incident, now time.Time) (map[string]incide
 		}
 		prev, exists := old[key]
 		stamp := v.observed[e]
-		if stamp == "" {
+		if e.Stage == "space" {
+			for problem, observed := range v.observed {
+				if spaceFailure(problem) && parsed(observed).After(parsed(stamp)) {
+					stamp = observed
+				}
+			}
+		} else if stamp == "" {
 			stamp = v.Last.At
 		}
 		if !exists {
@@ -153,7 +163,8 @@ func (v view) changes(old map[string]incident, now time.Time) (map[string]incide
 		confirmed := elapsed >= 10*time.Minute && stamp != prev.First
 		switch {
 		case e.Stage == "space":
-			confirmed = elapsed >= 10*time.Minute || v.low && v.disk.Free < 64<<20
+			repeated := prev.First != "" && parsed(stamp).After(parsed(prev.First))
+			confirmed = v.low && v.disk.Free < 64<<20 || elapsed >= 10*time.Minute && (v.low || repeated)
 		case e.Stage == "progress":
 			confirmed = elapsed >= time.Hour && (!v.busy || elapsed >= 6*time.Hour) && !v.low
 		case !unsafe && transient(e.Error):

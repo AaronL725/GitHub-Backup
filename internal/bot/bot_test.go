@@ -351,6 +351,27 @@ func TestPollAndCancellation(t *testing.T) {
 	}
 }
 
+func TestSpaceAlertRequiresFreshFailure(test *testing.T) {
+	now := time.Now().UTC()
+	failed := issue{Stage: "metadata", Error: "export: " + core.ErrSpace.Error()}
+	sample := view{problems: []issue{failed}, observed: map[issue]string{failed: now.Format(time.RFC3339Nano)}}
+	state, _ := sample.changes(map[string]incident{}, now)
+	sample.Last.At = now.Add(15 * time.Minute).Format(time.RFC3339Nano)
+	state, alerts := sample.changes(state, now.Add(16*time.Minute))
+	if len(alerts) != 0 {
+		test.Fatal("an unrelated run confirmed an old disk failure")
+	}
+	sample.observed[failed] = now.Add(20 * time.Minute).Format(time.RFC3339Nano)
+	state, alerts = sample.changes(state, now.Add(21*time.Minute))
+	if len(alerts) != 1 || alerts[0].Stage != "space" {
+		test.Fatal("missed repeated disk failure", alerts)
+	}
+	_, alerts = sample.changes(state, now.Add(time.Hour))
+	if len(alerts) != 0 {
+		test.Fatal("duplicate disk alert")
+	}
+}
+
 func TestDiskPressureDuringBackup(t *testing.T) {
 	now := time.Now()
 	sample := view{low: true, busy: true, disk: core.Disk{Free: 900 << 20}}
