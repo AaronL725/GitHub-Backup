@@ -7,6 +7,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/AaronL725/GitHub-Backup/internal/core"
 )
 
 type incident struct {
@@ -83,8 +85,16 @@ func problems(list []issue, alert bool) string {
 }
 
 func (v view) issues() []issue {
-	list := slices.Clone(v.problems)
-	if v.low {
+	list := make([]issue, 0, len(v.problems))
+	space := v.low
+	for _, problem := range v.problems {
+		if strings.Contains(problem.Error, core.ErrSpace.Error()) || strings.Contains(problem.Error, "no space left on device") {
+			space = true
+			continue
+		}
+		list = append(list, problem)
+	}
+	if space {
 		list = append(list, issue{Stage: "space"})
 	}
 	if v.stale {
@@ -142,11 +152,13 @@ func (v view) changes(old map[string]incident, now time.Time) (map[string]incide
 		elapsed := now.Sub(time.Unix(prev.Since, 0))
 		confirmed := elapsed >= 10*time.Minute && stamp != prev.First
 		switch {
+		case e.Stage == "space":
+			confirmed = elapsed >= 10*time.Minute || v.low && v.disk.Free < 64<<20
 		case e.Stage == "progress":
 			confirmed = elapsed >= time.Hour && (!v.busy || elapsed >= 6*time.Hour) && !v.low
 		case !unsafe && transient(e.Error):
 			confirmed = elapsed >= 30*time.Minute && stamp != prev.First
-		case unsafe, e.Stage == "space", e.Stage == "verify", e.Stage == "drill", strings.Contains(e.Error, "storage quota exceeded"):
+		case unsafe, e.Stage == "verify", e.Stage == "drill", strings.Contains(e.Error, "storage quota exceeded"):
 			confirmed = true
 		}
 		if confirmed && !prev.Sent {

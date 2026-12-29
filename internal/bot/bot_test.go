@@ -351,6 +351,35 @@ func TestPollAndCancellation(t *testing.T) {
 	}
 }
 
+func TestDiskPressureDuringBackup(t *testing.T) {
+	now := time.Now()
+	sample := view{low: true, busy: true, disk: core.Disk{Free: 900 << 20}}
+	state, alerts := sample.changes(map[string]incident{}, now)
+	if len(alerts) != 0 {
+		t.Fatal("temporary disk usage triggered an alert")
+	}
+	sample.low = false
+	state, alerts = sample.changes(state, now.Add(time.Minute))
+	if len(alerts) != 0 || len(state) != 0 {
+		t.Fatal("a short-lived dip persisted")
+	}
+	sample.problems = []issue{{Stage: "metadata", Error: "export: " + core.ErrSpace.Error()}}
+	state, alerts = sample.changes(state, now.Add(2*time.Minute))
+	if len(alerts) != 0 {
+		t.Fatal("premature disk alert")
+	}
+	sample.low = true
+	state, alerts = sample.changes(state, now.Add(12*time.Minute))
+	if len(alerts) != 1 || alerts[0].Stage != "space" {
+		t.Fatal(alerts)
+	}
+	sample.low = false
+	_, alerts = sample.changes(state, now.Add(time.Hour))
+	if len(alerts) != 0 {
+		t.Fatal("disk fluctuation duplicated the incident")
+	}
+}
+
 func TestDiskWriteFailureAndRecovery(t *testing.T) {
 	calls := 0
 	b := testBot(t, t.TempDir(), func(method, body string) string { calls++; return ok })
@@ -358,6 +387,8 @@ func TestDiskWriteFailureAndRecovery(t *testing.T) {
 	now := time.Now()
 	check(t, b.monitor(ctx, now))
 	b.c.MinimumFreeBytes = 1 << 60
+	check(t, b.monitor(ctx, now))
+	now = now.Add(11 * time.Minute)
 	_, err := b.db.Exec("PRAGMA query_only=ON")
 	check(t, err)
 	for range 2 {
@@ -375,6 +406,7 @@ func TestDiskWriteFailureAndRecovery(t *testing.T) {
 	check(t, b.monitor(ctx, now))
 	b.c.MinimumFreeBytes = 1 << 60
 	check(t, b.monitor(ctx, now))
+	check(t, b.monitor(ctx, now.Add(11*time.Minute)))
 	if calls != 2 {
 		t.Fatal("did not detect new low-space incident", calls)
 	}
